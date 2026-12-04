@@ -20,6 +20,42 @@ import json
 import math
 
 
+def method_stats(by_method):
+    """[2026-12-04] R13: 分方法真样本外必须按 asof 成块, 不能把行业行当独立样本。
+
+    by_method[method] = [dir_hit, dir_n, brier_sum, brier_n, block_hit, block_n]。
+    返回块均值、正块数、块数与精确双侧符号检验 p 值。样本只有一个 asof 时 p=1，
+    明确告诉读者"这点样本无法支持显著性", 而不是输出一个虚假的精确概率。
+    """
+    out = {}
+    for mk, v in by_method.items():
+        hit, n, brs, bn = v[:4]
+        blocks = []
+        # 块明细由调用方放在下标 6: {asof: [hit, n]}；兼容只传汇总数组的旧调用。
+        detail = v[6] if len(v) > 6 else {}
+        for a, (h0, n0) in detail.items():
+            if n0:
+                blocks.append(h0 / n0)
+        nb = len(blocks)
+        pos = sum(1 for x in blocks if x > 0.5)
+        if nb <= 1:
+            p_sign = 1.0
+        else:
+            k = min(pos, nb - pos)
+            p_sign = min(1.0, 2.0 * sum(math.comb(nb, i) for i in range(k + 1)) / (2 ** nb))
+        out[mk] = {
+            "dir": round(hit / n, 3) if n else None,
+            "n": n,
+            "brier": round(brs / bn, 4) if bn else None,
+            "brier_n": bn,
+            "n_asof": nb,
+            "block_mean": round(sum(blocks) / nb, 3) if nb else None,
+            "block_pos": pos,
+            "sign_p": round(p_sign, 4),
+        }
+    return out
+
+
 def _mature_index(dates, asof, horizon):
     """asof 之后第 horizon 个交易日的下标; 无成熟样本返回 None。"""
     try:
@@ -56,6 +92,9 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
     #   小幅(<10) 70% / 中幅(10-20) 49% / 大幅(>=20) 8% —— 失效集中在剧烈行情。
     by_mag = {"<10": [0, 0], "10-20": [0, 0], ">=20": [0, 0]}
     #                ^n    ^cov_hit
+    # [2026-12-04] R13: 主推演方法分组 + asof 块明细。行业行共享同一市场 regime,
+    #   88%(92 行)若全挤在 3 个 asof, 独立信息量其实只有 3 块, 必须同时披露。
+    by_method = {}
     asofs = set()
     for (a, code), r in seen.items():
         i = idx.get(a)
@@ -98,10 +137,22 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
             by_mag[_mb][1] += okc
         if r.get("p_up") is not None:
             _y = 1.0 if d_act > 0 else 0.0
-            br.append((r["p_up"] - _y) ** 2)
+            _bsq = (r["p_up"] - _y) ** 2
+            br.append(_bsq)
             pup_sum += r["p_up"]
             pup_up += _y
             pup_n += 1
+        mk = r.get("main") or "未标注"
+        mt = by_method.setdefault(mk, [0, 0, 0.0, 0, 0, 0, {}])
+        if abs(d_fc) > 1e-9:
+            mt[1] += 1
+            mt[0] += 1 if d_act * d_fc > 0 else 0
+            blk = mt[6].setdefault(a, [0, 0])
+            blk[1] += 1
+            blk[0] += 1 if d_act * d_fc > 0 else 0
+        if r.get("p_up") is not None:
+            mt[2] += _bsq
+            mt[3] += 1
     if n_all < min_n:
         return {"matured": 0, "n_asof": len(asofs), "need": "至少 %d 行成熟样本" % min_n}
     return {
@@ -134,6 +185,7 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
         # [2026-11-20] R11/B2 剧烈行情档是区间校准的真实失效点, 必须随 oos 一起进产物
         "by_mag": {b: {"n": v[0], "cov": round(v[1] / v[0], 3) if v[0] else None}
                    for b, v in by_mag.items()},
+        "by_method": method_stats(by_method),
     }
 
 

@@ -146,6 +146,17 @@ for (const m of ['knn', 'persist', 'meanrev', 'momentum', 'randomwalk']) {
   }
 }
 if (!('p_up_auc' in data.backtest)) bad.push('backtest.p_up_auc');
+// [2026-12-04] R13: 真样本外分方法必须带独立 asof 块与符号检验, 防止把行业行数当独立证据。
+const oos = data.backtest.oos || {};
+if (oos.matured) {
+  const bm = oos.by_method || {};
+  for (const mk of Object.keys(bm)) {
+    for (const k of ['dir', 'n', 'n_asof', 'block_mean', 'block_pos', 'sign_p']) {
+      if (!(k in bm[mk])) bad.push('backtest.oos.by_method.' + mk + '.' + k);
+    }
+  }
+}
+if (!appsrc.includes('概率值高估') || !appsrc.includes('概率值低估')) bad.push('pup_warning_direction_missing');
 if (!data.backtest.conclusion || !String(data.backtest.conclusion).includes('持平')) bad.push('backtest.conclusion_not_honest');
 // JSON 无 NaN/Infinity
 const ds = JSON.stringify(data);

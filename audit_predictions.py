@@ -41,6 +41,7 @@ sys.path.insert(0, BASE)
 # 这类两边各自硬编码、悄悄对不上的情况(此处不设 fallback —— obos_core 若导入失败,
 # 说明 compute.py 同样跑不起来, 安静降级只会让复核在错误期限上继续出数)。
 from obos_core import HORIZON
+from oos_audit import method_stats
 
 LOG = os.path.join(BASE, "data", "prediction_log.jsonl")
 OBOS = os.path.join(BASE, "data", "industry_obos.json")
@@ -88,6 +89,15 @@ def load_data():
 
 def main():
     rows = load_rows()
+    # [2026-12-04] R13: 与 oos_audit 统一按 (asof, code) 去重、保留最后一次。
+    #   写入端虽已幂等, 但历史污染/人工修复可能留下重复行; 若报告版不去重,
+    #   同一份证据会在这份报告与看板数值之间静默给出不同分母。
+    if rows:
+        _seen = {}
+        for r in rows:
+            if r.get("asof") and r.get("code"):
+                _seen[(r["asof"], r["code"])] = r
+        rows = list(_seen.values())
     if not rows:
         print("prediction_log.jsonl 为空或不存在 —— 自 compute.py 建档起, 每次主模式计算会追加快照.")
         print("首个成熟样本需等预测日之后 %d 个交易日, 在此之前请用官方 walk-forward 口径评估:" % HORIZON)
@@ -214,10 +224,13 @@ def main():
             st[2] += (pup - (1 if real > s else 0)) ** 2
             st[3] += 1
         mk = r.get("main") or "未标注"
-        mt = by_method.setdefault(mk, [0, 0, 0.0, 0])
+        mt = by_method.setdefault(mk, [0, 0, 0.0, 0, 0, 0, {}])
         if directed:
             mt[1] += 1
             mt[0] += 1 if (med - s) * (real - s) > 0 else 0
+            blk = mt[6].setdefault(r["asof"], [0, 0])
+            blk[1] += 1
+            blk[0] += 1 if (med - s) * (real - s) > 0 else 0
         if pup is not None:
             mt[2] += (pup - (1 if real > s else 0)) ** 2
             mt[3] += 1
@@ -263,16 +276,21 @@ def main():
             msg += (" | " if n else "") + "Brier %.4f (n=%d)" % (brs / bn, bn)
         print(msg)
     if by_method:
-        print("\n分主推演方法(2026-10-16 起记录; 此前为「未标注」):")
-        for mk in sorted(by_method, key=lambda k: -sum(by_method[k][1::2])):
-            ok, n, brs, bn = by_method[mk]
-            if n == 0 and bn == 0:
+        print("\n分主推演方法(2026-10-16 起记录; 此前为「未标注」; 显著性按 asof 块):")
+        _ms = method_stats(by_method)
+        for mk in sorted(_ms, key=lambda k: -(_ms[k].get("n") or 0)):
+            v = _ms[mk]
+            if not v["n"] and not v["brier_n"]:
                 continue
             msg = "  %-10s: " % mk
-            if n:
-                msg += "方向 %.1f%% (%d/%d)" % (100.0 * ok / n, ok, n)
-            if bn:
-                msg += (" | " if n else "") + "Brier %.4f (n=%d)" % (brs / bn, bn)
+            if v["n"]:
+                msg += "方向 %.1f%% (%d/%d) | %d asof 块, 块均值 %.1f%%, 正块 %d/%d, 符号检验 p=%.3f" % (
+                    100.0 * v["dir"], round(v["dir"] * v["n"]), v["n"], v["n_asof"],
+                    100.0 * (v["block_mean"] or 0), v["block_pos"], v["n_asof"], v["sign_p"])
+            if v["brier_n"]:
+                msg += (" | " if v["n"] else "") + "Brier %.4f (n=%d)" % (v["brier"], v["brier_n"])
+            if v["n_asof"] < 5:
+                msg += "  ← 独立块不足5, 方向优势未获充分证据"
             print(msg)
     return 0
 

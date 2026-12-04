@@ -315,6 +315,36 @@ if "恒定基准率Brier 0.0000" in out and "校准失效: 差于瞎猜与恒定
 else:
     bad("J 场景 失效标记缺失:\n%s" % out)
 
+print("\n===== K 报告版重复键必须与数值版一致: 同(asof,code)保留最后一次 =====")
+# 同一快照先写错(预测跌)再写对(预测涨); 若报告版不去重会得到 1/2=50%, 正确应为 1/1=100%。
+rows_k = [snap(ASOF, "c0", 50.0, med=40.0, lo=55.0, hi=65.0, p_up=1.0),
+          snap(ASOF, "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0)]
+rc, out = run(obos, rows_k)
+if rc == 0 and "方向命中(30d): 100.0% (1/1)" in out and "p_up Brier  : 0.0000 (n=1)" in out:
+    ok("重复键保留最后一次, 分母与 oos_audit 一致")
+else:
+    bad("报告版重复键口径错误:\n%s" % out)
+# 同法两个预测日必须计为两个块; 防止误用成熟化循环残留的 asof 变量。
+obos_k = [industry("c0", [50.0] * N, 50.0)]
+obos_k[0]["score"][T_ASOF + 30] = 60.0
+obos_k[0]["score"][T_ASOF + 31] = 60.0
+r1 = snap(ASOF, "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0); r1["main"] = "combo"
+r2 = snap(DATES[T_ASOF + 1], "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0); r2["main"] = "combo"
+rc, out = run(obos_k, [r1, r2])
+if "combo" in out and "2 asof 块" in out and "符号检验 p=0.500" in out:
+    ok("报告版按真实预测日计块(2 asof), 未误用残留变量")
+else:
+    bad("报告版 asof 块数错误:\n%s" % out)
+
+print("\n===== L 分方法按 asof 成块: 2个正块符号检验 p=0.5, 不夸大显著性 =====")
+from oos_audit import method_stats
+_ms = method_stats({"combo": [2, 2, 0.0, 2, 0, 0, {"d1": [2, 2], "d2": [1, 1]}]})
+_v = _ms["combo"]
+if _v["n_asof"] == 2 and _v["block_pos"] == 2 and _v["sign_p"] == 0.5:
+    ok("2个独立正块的精确符号检验 p=0.5")
+else:
+    bad("块级统计不符: %s" % _ms)
+
 print()
 if fail == 0:
     print("AUDIT LOGIC TEST PASSED：审计统计口径与日志幂等在受控反演下均正确")

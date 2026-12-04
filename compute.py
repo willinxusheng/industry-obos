@@ -1210,6 +1210,19 @@ def main(sub_mode=False):
                         "Brier %.4f vs 恒定基准率 %.4f / 瞎猜 0.2500 —— %s，请以中位升降方向为主。"
                         % (_pu["mean"], _pu["realized_up"], _pu.get("bias", 0) * 100,
                            _pu.get("brier") or 0, _pu.get("base_brier") or 0, _calFail))
+                # [2026-12-04] R13: 分方法方向必须带独立 asof 块数/符号检验。
+                #   combo 88%(92行)若只来自 3 个 asof, 不能把 92 当 92 份独立证据。
+                _mm = _o.get("by_method") or {}
+                if _mm:
+                    _mparts = []
+                    for _mk in ("combo", "combo_mkt"):
+                        _v = _mm.get(_mk)
+                        if isinstance(_v, dict) and _v.get("n"):
+                            _mparts.append("%s 方向 %.1f%%(n=%d, %d个asof块, 符号检验p=%.3f)" % (
+                                _mk, _v["dir"] * 100, _v["n"], _v["n_asof"], _v["sign_p"]))
+                    if _mparts:
+                        bt["conclusion"] += (" 分主推演真样本外：" + "，".join(_mparts) +
+                            " —— 独立块不足5个时，方向优势只能视为待验证，不能按行业行数夸大显著性。")
     except Exception as _e:
         print("oos audit failed:", repr(_e), flush=True)
         bt["oos"] = {"error": repr(_e)[:120]}
