@@ -20,29 +20,49 @@ import json
 import math
 
 
-def method_stats(by_method):
-    """[2026-12-04] R13: 分方法真样本外必须按 asof 成块, 不能把行业行当独立样本。
+def _sign_p(pos, nb):
+    """精确双侧符号检验 p。只有 nb>=2 才有意义。"""
+    if nb <= 1:
+        return 1.0
+    k = min(pos, nb - pos)
+    return min(1.0, 2.0 * sum(math.comb(nb, i) for i in range(k + 1)) / (2 ** nb))
 
-    by_method[method] = [dir_hit, dir_n, brier_sum, brier_n, block_hit, block_n]。
-    返回块均值、正块数、块数与精确双侧符号检验 p 值。样本只有一个 asof 时 p=1，
-    明确告诉读者"这点样本无法支持显著性", 而不是输出一个虚假的精确概率。
+
+def method_stats(by_method, date_index=None, horizon=30):
+    """[2026-12-04] R13: 分方法真样本外按 asof 汇总; [2026-12-10] R14 修正独立性。
+
+    ⚠️ R13 把相邻 asof 当成独立块是错的: 预测期限 30 个交易日, 10-19 与 10-20
+    两个 asof 的未来窗口重叠 29/30, 根本不是两份独立证据。R14 同时给两个口径:
+      · n_asof / block_* : 全部 asof(便于对照历史), 但只称"重叠块";
+      · n_cohort / cohort_* : 从最早 asof 起贪心取间隔 >= horizon 的非重叠队列,
+        只有这个口径的符号检验 p 才可用于判断方向优势是否成立。
+    行业行、相邻 asof 都不算独立样本。
     """
     out = {}
     for mk, v in by_method.items():
         hit, n, brs, bn = v[:4]
         blocks = []
-        # 块明细由调用方放在下标 6: {asof: [hit, n]}；兼容只传汇总数组的旧调用。
         detail = v[6] if len(v) > 6 else {}
         for a, (h0, n0) in detail.items():
             if n0:
                 blocks.append(h0 / n0)
         nb = len(blocks)
         pos = sum(1 for x in blocks if x > 0.5)
-        if nb <= 1:
-            p_sign = 1.0
+        # 非重叠队列: 按日期贪心, 相邻入选 asof 的交易日间隔必须 >= horizon。
+        cohorts = []
+        if date_index is not None:
+            last_i = None
+            for a in sorted(detail, key=lambda x: date_index.get(x, 10 ** 9)):
+                if not detail[a][1] or a not in date_index:
+                    continue
+                if last_i is None or date_index[a] - last_i >= horizon:
+                    cohorts.append(detail[a][0] / detail[a][1])
+                    last_i = date_index[a]
         else:
-            k = min(pos, nb - pos)
-            p_sign = min(1.0, 2.0 * sum(math.comb(nb, i) for i in range(k + 1)) / (2 ** nb))
+            # 无日历的受控测试/旧调用: 退化为全部 asof, 并如实标注口径。
+            cohorts = list(blocks)
+        nc = len(cohorts)
+        cpos = sum(1 for x in cohorts if x > 0.5)
         out[mk] = {
             "dir": round(hit / n, 3) if n else None,
             "n": n,
@@ -51,7 +71,11 @@ def method_stats(by_method):
             "n_asof": nb,
             "block_mean": round(sum(blocks) / nb, 3) if nb else None,
             "block_pos": pos,
-            "sign_p": round(p_sign, 4),
+            "sign_p_overlap": round(_sign_p(pos, nb), 4),
+            "n_cohort": nc,
+            "cohort_mean": round(sum(cohorts) / nc, 3) if nc else None,
+            "cohort_pos": cpos,
+            "sign_p": round(_sign_p(cpos, nc), 4),
         }
     return out
 
@@ -185,7 +209,7 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
         # [2026-11-20] R11/B2 剧烈行情档是区间校准的真实失效点, 必须随 oos 一起进产物
         "by_mag": {b: {"n": v[0], "cov": round(v[1] / v[0], 3) if v[0] else None}
                    for b, v in by_mag.items()},
-        "by_method": method_stats(by_method),
+        "by_method": method_stats(by_method, date_index=idx, horizon=horizon),
     }
 
 

@@ -331,19 +331,28 @@ obos_k[0]["score"][T_ASOF + 31] = 60.0
 r1 = snap(ASOF, "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0); r1["main"] = "combo"
 r2 = snap(DATES[T_ASOF + 1], "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0); r2["main"] = "combo"
 rc, out = run(obos_k, [r1, r2])
-if "combo" in out and "2 asof 块" in out and "符号检验 p=0.500" in out:
-    ok("报告版按真实预测日计块(2 asof), 未误用残留变量")
+if ("combo" in out and "2 个asof" in out and "1 个非重叠队列" in out
+        and "符号检验 p=1.000" in out):
+    ok("报告版按真实预测日计块, 且相邻asof正确归并为1个非重叠队列")
 else:
     bad("报告版 asof 块数错误:\n%s" % out)
 
-print("\n===== L 分方法按 asof 成块: 2个正块符号检验 p=0.5, 不夸大显著性 =====")
+print("\n===== L 分方法非重叠队列: 相邻asof重叠窗口不得当独立证据 =====")
 from oos_audit import method_stats
-_ms = method_stats({"combo": [2, 2, 0.0, 2, 0, 0, {"d1": [2, 2], "d2": [1, 1]}]})
+_idx = {"d1": 0, "d2": 1, "d3": 30, "d4": 60}
+_ms = method_stats({"combo": [4, 4, 0.0, 4, 0, 0,
+                              {"d1": [2, 2], "d2": [1, 1], "d3": [1, 1], "d4": [1, 1]}]},
+                   date_index=_idx, horizon=30)
 _v = _ms["combo"]
-if _v["n_asof"] == 2 and _v["block_pos"] == 2 and _v["sign_p"] == 0.5:
-    ok("2个独立正块的精确符号检验 p=0.5")
+if (_v["n_asof"] == 4 and _v["n_cohort"] == 3 and _v["cohort_pos"] == 3
+        and _v["sign_p"] == 0.25):
+    ok("相邻d1/d2归并为1个队列, 共3个非重叠队列, p=0.25")
 else:
-    bad("块级统计不符: %s" % _ms)
+    bad("非重叠队列统计不符: %s" % _ms)
+if _v["sign_p_overlap"] != _v["sign_p"]:
+    ok("同时保留重叠口径 p=%.3f 供对照, 结论采用队列口径" % _v["sign_p_overlap"])
+else:
+    bad("重叠/非重叠口径未区分: %s" % _ms)
 
 print()
 if fail == 0:

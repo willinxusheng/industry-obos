@@ -276,21 +276,24 @@ def main():
             msg += (" | " if n else "") + "Brier %.4f (n=%d)" % (brs / bn, bn)
         print(msg)
     if by_method:
-        print("\n分主推演方法(2026-10-16 起记录; 此前为「未标注」; 显著性按 asof 块):")
-        _ms = method_stats(by_method)
+        print("\n分主推演方法(2026-10-16 起记录; 此前为「未标注」; 显著性按非重叠30日队列):")
+        _ms = method_stats(by_method, date_index=dpos, horizon=HORIZON)
         for mk in sorted(_ms, key=lambda k: -(_ms[k].get("n") or 0)):
             v = _ms[mk]
             if not v["n"] and not v["brier_n"]:
                 continue
             msg = "  %-10s: " % mk
             if v["n"]:
-                msg += "方向 %.1f%% (%d/%d) | %d asof 块, 块均值 %.1f%%, 正块 %d/%d, 符号检验 p=%.3f" % (
-                    100.0 * v["dir"], round(v["dir"] * v["n"]), v["n"], v["n_asof"],
-                    100.0 * (v["block_mean"] or 0), v["block_pos"], v["n_asof"], v["sign_p"])
+                msg += ("方向 %.1f%% (%d/%d) | %d 个asof(结果窗口重叠, 非独立), %d 个非重叠队列"
+                        " → 队列均值 %.1f%%, 正队列 %d/%d, 符号检验 p=%.3f" % (
+                            100.0 * v["dir"], round(v["dir"] * v["n"]), v["n"],
+                            v["n_asof"], v["n_cohort"],
+                            100.0 * (v["cohort_mean"] or 0), v["cohort_pos"],
+                            v["n_cohort"], v["sign_p"]))
             if v["brier_n"]:
                 msg += (" | " if v["n"] else "") + "Brier %.4f (n=%d)" % (v["brier"], v["brier_n"])
-            if v["n_asof"] < 5:
-                msg += "  ← 独立块不足5, 方向优势未获充分证据"
+            if v["n_cohort"] < 6:
+                msg += "  ← 非重叠队列不足6, 双侧精确符号检验无法达到 p<0.05"
             print(msg)
     return 0
 

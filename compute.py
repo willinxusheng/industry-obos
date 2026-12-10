@@ -1201,28 +1201,40 @@ def main(sub_mode=False):
                 #   Brier 0.282 > 瞎猜 0.25 > 恒定基准率 0.216), 只报裸数字会让人误读。
                 _pu = _o.get("pup") or {}
                 if _pu.get("mean") is not None and _pu.get("realized_up") is not None:
-                    _calFail = ("差于瞎猜与恒定基准率, 概率值无校准价值(排序 AUC 仍有效)"
-                                if (_pu.get("brier") or 1) > 0.25
-                                and (_pu.get("brier") or 1) > (_pu.get("base_brier") or 0)
-                                else "仍有校准价值")
+                    # [2026-12-10] R14: Brier 略优不等于概率可用。当前 Brier 0.2335
+                    #   已优于基准 0.2473, 但 p_up 均值 0.634 vs 实际升温 0.448,
+                    #   仍系统性高估 18.6pp —— 只报"仍有校准价值"会让用户把 63% 当 63%。
+                    _bias = _pu.get("bias", 0) or 0
+                    if ((_pu.get("brier") or 1) > 0.25
+                            and (_pu.get("brier") or 1) > (_pu.get("base_brier") or 0)):
+                        _calFail = "差于瞎猜与恒定基准率, 概率值无校准价值(排序 AUC 仍有效)"
+                    elif abs(_bias) >= 0.10:
+                        _calFail = ("Brier 虽略优于基准, 但仍系统性%s %.1fpp, 概率值只能作序参考, "
+                                    "不可当真实概率" % ("高估" if _bias > 0 else "低估", abs(_bias) * 100))
+                    else:
+                        _calFail = "校准偏差在 10pp 内, 概率值可作参考"
                     bt["conclusion"] += (
                         " 升温概率校准：p_up 均值 %.3f vs 实际上升率 %.3f（偏差 %+.1f%%），"
                         "Brier %.4f vs 恒定基准率 %.4f / 瞎猜 0.2500 —— %s，请以中位升降方向为主。"
-                        % (_pu["mean"], _pu["realized_up"], _pu.get("bias", 0) * 100,
+                        % (_pu["mean"], _pu["realized_up"], _bias * 100,
                            _pu.get("brier") or 0, _pu.get("base_brier") or 0, _calFail))
-                # [2026-12-04] R13: 分方法方向必须带独立 asof 块数/符号检验。
-                #   combo 88%(92行)若只来自 3 个 asof, 不能把 92 当 92 份独立证据。
+                # [2026-12-04] R13: 分方法方向必须带块级统计。
+                # [2026-12-10] R14 修正: 相邻 asof 的结果窗口重叠 29/30, 不是独立块。
+                #   只有间隔 >=30 交易日的非重叠队列才可用于符号检验; combo 的 7 个
+                #   相邻 asof 实际只构成 1 个完整队列, R13 的 p=0.016 属高估显著性。
                 _mm = _o.get("by_method") or {}
                 if _mm:
                     _mparts = []
                     for _mk in ("combo", "combo_mkt"):
                         _v = _mm.get(_mk)
                         if isinstance(_v, dict) and _v.get("n"):
-                            _mparts.append("%s 方向 %.1f%%(n=%d, %d个asof块, 符号检验p=%.3f)" % (
-                                _mk, _v["dir"] * 100, _v["n"], _v["n_asof"], _v["sign_p"]))
+                            _mparts.append("%s 方向 %.1f%%(n=%d, %d个asof仅%d个非重叠队列, 队列检验p=%.3f)" % (
+                                _mk, _v["dir"] * 100, _v["n"], _v["n_asof"],
+                                _v.get("n_cohort", 0), _v.get("sign_p", 1.0)))
                     if _mparts:
                         bt["conclusion"] += (" 分主推演真样本外：" + "，".join(_mparts) +
-                            " —— 独立块不足5个时，方向优势只能视为待验证，不能按行业行数夸大显著性。")
+                            " —— 相邻asof的前瞻窗口高度重叠，不能当独立证据；非重叠队列不足6个时，"
+                            "双侧精确符号检验无法达到 p<0.05，方向优势仅为待验证。")
     except Exception as _e:
         print("oos audit failed:", repr(_e), flush=True)
         bt["oos"] = {"error": repr(_e)[:120]}

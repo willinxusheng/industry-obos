@@ -492,8 +492,11 @@
     // [2026-11-27] R12: 真样本外 p_up 校准已失效(均值 0.59 vs 实际升 0.32, Brier 差于瞎猜)。
     //   动态读 bt.oos.pup, 若确认失效则加醒目警示 —— 不能让"升温概率 59%"误导成 59% 会涨。
     var _oosPup = ((DATA.backtest || {}).oos || {}).pup || {};
-    var _pupBad = (_oosPup.brier != null && _oosPup.base_brier != null
-                   && _oosPup.brier > 0.25 && _oosPup.brier > _oosPup.base_brier);
+    // [2026-12-10] R14: Brier 合格但系统性偏差仍可能很大(实测 0.2335 却高估 18.6pp),
+    //   故警示条件改为「Brier 失效 或 |bias|>=10pp」, 不能只看 Brier。
+    var _pupBad = ((_oosPup.brier != null && _oosPup.base_brier != null
+                   && _oosPup.brier > 0.25 && _oosPup.brier > _oosPup.base_brier)
+                   || Math.abs(_oosPup.bias || 0) >= 0.10);
     // [2026-12-04] R13: 校准失效既可能高估也可能低估, 文案必须跟随 bias 方向。
     var _pupDir = ((_oosPup.bias || 0) < 0 ? '概率值低估' : '概率值高估');
     var puTxt = (typeof pu === 'number' && isFinite(pu))

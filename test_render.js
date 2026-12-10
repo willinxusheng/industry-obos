@@ -151,12 +151,14 @@ const oos = data.backtest.oos || {};
 if (oos.matured) {
   const bm = oos.by_method || {};
   for (const mk of Object.keys(bm)) {
-    for (const k of ['dir', 'n', 'n_asof', 'block_mean', 'block_pos', 'sign_p']) {
+    for (const k of ['dir', 'n', 'n_asof', 'block_mean', 'block_pos', 'sign_p',
+      'n_cohort', 'cohort_mean', 'cohort_pos', 'sign_p_overlap']) {
       if (!(k in bm[mk])) bad.push('backtest.oos.by_method.' + mk + '.' + k);
     }
   }
 }
 if (!appsrc.includes('概率值高估') || !appsrc.includes('概率值低估')) bad.push('pup_warning_direction_missing');
+if (!appsrc.includes('Math.abs(_oosPup.bias')) bad.push('pup_warning_bias_threshold_missing');
 if (!data.backtest.conclusion || !String(data.backtest.conclusion).includes('持平')) bad.push('backtest.conclusion_not_honest');
 // JSON 无 NaN/Infinity
 const ds = JSON.stringify(data);
