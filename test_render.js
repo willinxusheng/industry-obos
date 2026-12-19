@@ -159,6 +159,9 @@ if (oos.matured) {
 }
 if (!appsrc.includes('概率值高估') || !appsrc.includes('概率值低估')) bad.push('pup_warning_direction_missing');
 if (!appsrc.includes('Math.abs(_oosPup.bias')) bad.push('pup_warning_bias_threshold_missing');
+// [2026-12-19] R16: 覆盖率文案必须动态读 OOS 实测, 禁止写死"约50%"(二级实测 91.7% 与之矛盾)。
+if (appsrc.includes('样本外滚动实测覆盖约 50%')) bad.push('coverage_text_hardcoded_50pct');
+if (!appsrc.includes('oos || {}).coverage')) bad.push('coverage_text_not_read_oos');
 if (!data.backtest.conclusion || !String(data.backtest.conclusion).includes('持平')) bad.push('backtest.conclusion_not_honest');
 // JSON 无 NaN/Infinity
 const ds = JSON.stringify(data);

@@ -636,6 +636,13 @@
     // [2026-09-03] p_up 已停用 isotonic 后验映射(样本外验证无一配置改善, 见 obos_core [E2] 注), 交付原始概率
     // [2026-11-27] R12: 真样本外 p_up 校准失效时加醒目警示(与 app.js 同款)。
     var _oosPup = ((DATA.backtest || {}).oos || {}).pup || {};
+    // [2026-12-19] R16: 覆盖率文案读真样本外实测, 不写死"约50%"。
+    //   二级首批成熟实测覆盖 91.7%(1 asof/109行) —— 写死 50% 会与板上 OOS 字段直接矛盾。
+    var _oosCov = ((DATA.backtest || {}).oos || {}).coverage;
+    var _oosCovN = ((DATA.backtest || {}).oos || {}).n_mature_rows;
+    var _covTxt = (typeof _oosCov === 'number' && isFinite(_oosCov))
+      ? ('真样本外实测覆盖 ' + (_oosCov * 100).toFixed(1) + '%（' + (_oosCovN || 0) + ' 行成熟，目标 50%；样本少仅供参考）')
+      : '按历史覆盖率校准（设计目标 50%）';
     // [2026-12-10] R14: Brier 合格但系统性偏差仍可能很大(实测 0.2335 却高估 18.6pp),
     //   故警示条件改为「Brier 失效 或 |bias|>=10pp」, 不能只看 Brier。
     var _pupBad = ((_oosPup.brier != null && _oosPup.base_brier != null
@@ -677,7 +684,7 @@
       '<b>跨行业类比推演</b>（类比池 ' + (x.forecast.pool || 0).toLocaleString() + ' 段，实用近邻 ' +
       (x.forecast.n_used || 0) + ' 段）：未来 ' + H + ' 日中位 ' + fmt(fcEnd) + '，倾向「<b>' + dirWord + '</b>」，' +
       puTxt + '；阴影为 P25-P75，已按历史覆盖率校准（系数 ×' + (mth.cal_factor || '-') +
-      '，样本外滚动实测覆盖约 50%）。主推演为<b>' + mainDesc + '</b>：类比池共识高则多信类比、共识低则收敛至稳健"持平"基线；近邻选取还按波动/趋势体制匹配，偏向与当前市场体制相同的历史片段。推演的价值在方向与不确定性区间，<b>不在精确点位</b>（点位误差比"持平"基线好约 ' + edgeTxt + '%' + dmTxt + '）。';
+      '，' + _covTxt + '）。主推演为<b>' + mainDesc + '</b>：类比池共识高则多信类比、共识低则收敛至稳健"持平"基线；近邻选取还按波动/趋势体制匹配，偏向与当前市场体制相同的历史片段。推演的价值在方向与不确定性区间，<b>不在精确点位</b>（点位误差比"持平"基线好约 ' + edgeTxt + '%' + dmTxt + '）。';
   }
 
   function renderDetail(code) {
