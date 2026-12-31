@@ -160,7 +160,12 @@ if (oos.matured) {
 // [2026-12-31] R18: 真样本外必须带 meanrev 基准对照(R8 既定纪律此前只在 walk-forward 段落实)。
 //   条件契约: 旧快照没有该字段属正常, 不能误判红; 新产物有则校验结构 + 结论文本。
 //   源码断言: 防止 oos_audit.py 里的基准逻辑被整段删掉后门禁仍绿。
-if (!fs.readFileSync(path + '/oos_audit.py', 'utf8').includes('MR_WIN'))
+//   注意: gate_edge_test.js 会把本脚本复制进临时沙箱目录执行, 那里没有 oos_audit.py。
+//   源码文件不存在时必须跳过而非抛 ENOENT, 否则负向控制门禁的正向用例会被误判红
+//   (R18 首次提交即踩此坑: CI run 52967656325 第23步判红)。仓库/CI 真实环境里
+//   文件存在, 断言照常生效。
+const _auditSrc = path + '/oos_audit.py';
+if (fs.existsSync(_auditSrc) && !fs.readFileSync(_auditSrc, 'utf8').includes('MR_WIN'))
   bad.push('oos_audit_meanrev_baseline_missing');
 if (oos.meanrev) {
   for (const k of ['dir', 'dir_model', 'edge', 'n']) {

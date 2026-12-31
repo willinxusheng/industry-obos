@@ -63,6 +63,16 @@ R8 已在 `compute.py` 结论里写明三句刹车，其中「① 与 50% 比是
 
 **设计要点**：`dir_model` 是同一子集上主推演命中率，可能与 `dir_all` 分母不同（基准无方向或历史不足的行被剔除），对比必须用 `dir_model` 而非 `dir_all`，否则是 apple-to-orange。
 
+### 2.1 首次提交引入的回归与修复（负向控制门禁正确拦下）
+
+首次提交 `0b99111` 推送后，CI run **`52967656325` completed failure**：35 步中前 22 步（含 `Compute OBOS + backtest`、`Compute sub-industry`、`Audit matured predictions`、`Audit logic self-check`、两版 `test_render.js` 门禁）**全部 success**，唯第 23 步 `Gate self-check (extreme market + broken-app negative control)` 判红，后续构建/发布步骤被 skipped。
+
+**根因**：我在 `test_render.js` 加的源码反回退断言用了 `fs.readFileSync(path + '/oos_audit.py')`，`path = __dirname` 指向仓库根。但 `gate_edge_test.js` 会把 `test_render.js` **复制进临时沙箱目录**执行，那里没有 `oos_audit.py` → `ENOENT` → 7 个正向用例全判红。本地复现 `node gate_edge_test.js` 得 `REAL_EXIT=1`，错误信息 `ENOENT: ... /obos_gate_edge_*/E____/oos_audit.py`，与 CI 一致。
+
+**修复**：断言前加 `fs.existsSync` 容错 —— 沙箱里文件不存在则跳过（不误伤正向用例），仓库/CI 真实环境里文件存在则照常生效。
+
+这正是负向控制门禁存在的价值：**它抓到了我本人引入的回归**，也再次说明"本地全门禁跑绿"不足以替代 CI 全管线（本地跑 `test_render.js` 时不会暴露沙箱复制场景）。
+
 ---
 
 ## 3. 验证证据链
@@ -74,6 +84,8 @@ R8 已在 `compute.py` 结论里写明三句刹车，其中「① 与 50% 比是
 - **报告版 × 数值版交叉验证**：合成数据下报告版输出「朴素基准 0.0% (0/1) vs 主推演 100.0%，净优势 +100.0pp」，`audit_rows` 返回 `{dir:0.0, dir_model:1.0, edge:1.0, n:1}`，口径一致 ✅。
 - 线上真实 DATA 端到端渲染：主「真样本外实测覆盖 57.3%」+「概率值高估」警示（bias +14.6pp）；二级「82.4%」不误触发警示（bias +7.7pp）；旧写死文案残留 0。
 - CI 双清单核对：本轮 5 个改动文件在 `daily.yml` 与 `test_freshness_gate.py` 中**全部登记**，`test_freshness_gate.py` REAL_EXIT=0（无 R9 类漏登记复发）。
+- **回归修复后复验**：`node gate_edge_test.js` REAL_EXIT=0（7 种极端市况/降级路径判绿、6 种人为破坏全部被抓）；`test_render.js --sub` REAL_EXIT=0。源码断言有效性反演：临时把 `oos_audit.py` 的 `MR_WIN` 全部替换为 `ZZZ_NO_BASELINE` → 门禁判红 `DATA FIELD ERROR: oos_audit_meanrev_baseline_missing`（NEG_EXIT=1），恢复后 REAL_EXIT=0，证明断言确实生效而非形同虚设。
+- CI run `52967654031`（Pages deployment）**completed success**。
 
 ---
 
