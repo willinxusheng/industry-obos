@@ -354,6 +354,49 @@ if _v["sign_p_overlap"] != _v["sign_p"]:
 else:
     bad("重叠/非重叠口径未区分: %s" % _ms)
 
+print("\n===== M 真样本外 meanrev 基准对照: 同分母/方向判据/PIT 干净 =====")
+from oos_audit import audit_rows, MR_WIN
+import obos_core
+if MR_WIN == obos_core.WIN:
+    ok("oos_audit.MR_WIN 与 obos_core.WIN 一致(%d)" % MR_WIN)
+else:
+    bad("MR_WIN 漂移: %d vs obos_core.WIN=%d" % (MR_WIN, obos_core.WIN))
+# t=29 时历史窗口 sc[0:30] 恰 30 根, mu=40; 日志起点 s=50 -> 基准方向 = 40-50 = -10(预测跌)
+# 复核点 t+30=59 的实际上涨 -> 基准错、主推演对 -> dir=0, dir_model=1, edge=+1
+_T_MR = 29
+_sc_m = [40.0] * N
+_sc_m[_T_MR + 30] = 60.0
+_r_m = snap(DATES[_T_MR], "c0", 50.0, med=60.0, lo=55.0, hi=65.0, p_up=1.0)
+_r_m["main"] = "combo"
+_res_m = audit_rows([_r_m], DATES, {"c0": _sc_m}, horizon=30, min_n=1)
+_mv = _res_m.get("meanrev") or {}
+if (_mv.get("dir") == 0.0 and _mv.get("dir_model") == 1.0
+        and _mv.get("edge") == 1.0 and _mv.get("n") == 1):
+    ok("基准错/主推演对: meanrev.dir=0, dir_model=1, edge=+1, 同分母 n=1")
+else:
+    bad("meanrev 对照口径错误: %s" % _mv)
+# 反向: 实际下跌 -> 基准对、主推演错 -> edge=-1
+_sc_m2 = [40.0] * N
+_sc_m2[_T_MR + 30] = 30.0
+_res_m2 = audit_rows([_r_m], DATES, {"c0": _sc_m2}, horizon=30, min_n=1)
+_mv2 = _res_m2.get("meanrev") or {}
+if (_mv2.get("dir") == 1.0 and _mv2.get("dir_model") == 0.0
+        and _mv2.get("edge") == -1.0):
+    ok("基准对/主推演错: edge=-1, 净优势可为负且如实披露")
+else:
+    bad("meanrev 反向场景不符: %s" % _mv2)
+# PIT: 只改 asof 之后(索引 30..58)的分数, mu 不得变化(基准只用 asof 当日前含的历史)
+_sc_m3 = [40.0] * N
+for _j in range(_T_MR + 1, _T_MR + 30):
+    _sc_m3[_j] = 100.0
+_sc_m3[_T_MR + 30] = 60.0
+_res_m3 = audit_rows([_r_m], DATES, {"c0": _sc_m3}, horizon=30, min_n=1)
+_mv3 = _res_m3.get("meanrev") or {}
+if _mv3.get("dir") == _mv.get("dir") and _mv3.get("n") == _mv.get("n"):
+    ok("asof 之后分数变动不影响基准: meanrev 历史窗口 PIT 干净")
+else:
+    bad("meanrev 疑似前视泄漏: %s vs %s" % (_mv3, _mv))
+
 print()
 if fail == 0:
     print("AUDIT LOGIC TEST PASSED：审计统计口径与日志幂等在受控反演下均正确")

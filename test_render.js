@@ -157,6 +157,18 @@ if (oos.matured) {
     }
   }
 }
+// [2026-12-31] R18: 真样本外必须带 meanrev 基准对照(R8 既定纪律此前只在 walk-forward 段落实)。
+//   条件契约: 旧快照没有该字段属正常, 不能误判红; 新产物有则校验结构 + 结论文本。
+//   源码断言: 防止 oos_audit.py 里的基准逻辑被整段删掉后门禁仍绿。
+if (!fs.readFileSync(path + '/oos_audit.py', 'utf8').includes('MR_WIN'))
+  bad.push('oos_audit_meanrev_baseline_missing');
+if (oos.meanrev) {
+  for (const k of ['dir', 'dir_model', 'edge', 'n']) {
+    if (!(k in oos.meanrev)) bad.push('backtest.oos.meanrev.' + k);
+  }
+  if (!String(data.backtest.conclusion || '').includes('真样本外基准对照'))
+    bad.push('backtest.conclusion_missing_meanrev_baseline');
+}
 if (!appsrc.includes('概率值高估') || !appsrc.includes('概率值低估')) bad.push('pup_warning_direction_missing');
 if (!appsrc.includes('Math.abs(_oosPup.bias')) bad.push('pup_warning_bias_threshold_missing');
 // [2026-12-19] R16: 覆盖率文案必须动态读 OOS 实测, 禁止写死"约50%"(二级实测 91.7% 与之矛盾)。

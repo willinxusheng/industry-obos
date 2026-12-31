@@ -1158,6 +1158,19 @@ def main(sub_mode=False):
                        ("%.1f" % (_o["dir_big"] * 100)) if _o.get("dir_big") is not None else "N/A",
                        ("%.1f" % (_o["coverage"] * 100)) if _o.get("coverage") is not None else "N/A",
                        _o.get("brier")))
+                # [2026-12-31] R18: 落实 R8 既定纪律 —— "与 50% 比是虚的, 与 meanrev
+                #   比才是真的"。此前 walk-forward 段带了基准、真样本外段只报裸 dir_all,
+                #   62% 会被读成选行业能力。补同子集对照, 明确净优势来自何处。
+                _mrv = _o.get("meanrev") or {}
+                if _mrv.get("dir") is not None and _mrv.get("edge") is not None:
+                    _e = _mrv["edge"]
+                    _judge = ("主推演有增量优势" if _e > 0
+                              else "主推演未超越朴素基准, 该准确率仍主要来自分数的内生回归, 不是选行业能力")
+                    bt["conclusion"] += (
+                        " 真样本外基准对照：同 %d 行上「向历史均值回归」朴素基准方向 %.1f%%，"
+                        "主推演 %.1f%%，净优势 %+.1fpp —— %s。"
+                        % (_mrv["n"], _mrv["dir"] * 100,
+                           (_mrv.get("dir_model") or 0) * 100, _e * 100, _judge))
                 # [2026-11-14] R10：补上 regime 分解。465 行成熟样本显示总体 57.9%
                 #   是「热区 80.5% / 中区 61.4% / 冷区 50.7%」的混合 —— 聚合数掩盖了
                 #   信号几乎全来自热区回落这一事实；冷区（逆向投资者最关心的反弹带）

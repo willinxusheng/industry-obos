@@ -19,6 +19,12 @@ audit_predictions.py 是给人看的报告版(带口径说明与分区间明细)
 import json
 import math
 
+# [2026-12-31] R18 真样本外 meanrev 基准对照。与 obos_core.WIN 一致(历史窗口 252 交易日)。
+#   这里用纯 Python 复刻 _sd_diff 的 hist 窗口(不 import obos_core, 保持本模块零第三方依赖,
+#   门禁可独立跑)。base_meanrev 的方向 = sign(mu - s_t), mu 为 asof 时点【含当日之前】的历史均值,
+#   天然 PIT 干净。口径必须与 walk-forward 的 bt.meanrev.dir_acc 一致, 否则两个段不可比。
+MR_WIN = 252
+
 
 def _sign_p(pos, nb):
     """精确双侧符号检验 p。只有 nb>=2 才有意义。"""
@@ -108,6 +114,11 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
     #   恒定基准率(p=实际上升率)的 Brier 一并摆出, 否则无法判断概率是否有校准价值。
     pup_sum = pup_up = 0.0
     pup_n = 0
+    # [2026-12-31] R18: 真样本外段同样必须带「向历史均值回归」基准对照 —— R8 定的
+    #   "与 50% 比是虚的, 与 meanrev 比才是真的" 纪律此前只在 walk-forward 段落实,
+    #   真样本外只报 dir_all 62% 会让用户误读成选行业能力。在同一子集上同时统计
+    #   基准命中与主推演命中, 保证 apple-to-apple 可比(分母、样本完全一致)。
+    mr_hit = mr_n = mr_model_hit = 0
     by_reg = {"cold": [0, 0, 0, 0], "mid": [0, 0, 0, 0], "hot": [0, 0, 0, 0]}
     #                                  ^hit ^n  ^cov_hit ^cov_n
     # [2026-11-20] R11/B2 按实际变动幅度分档覆盖 —— 聚合覆盖率 39.9% 的根因诊断:
@@ -146,6 +157,17 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
                 hit_big += ok
             by_reg[g][1] += 1
             by_reg[g][0] += ok
+            # [2026-12-31] R18 meanrev 基准(同分母子集): 只用 asof 当日前(含)的
+            #   MR_WIN 根 score 求历史均值 mu, 方向 = sign(mu - s_t), 与 obos_core
+            #   base_meanrev 的方向(m[H-1]-s_t = (mu-s_t)*(1-exp(-H/tau)), 系数>0)一致。
+            _hist = sc[max(0, i - MR_WIN):i + 1]
+            _valid = [v for v in _hist if isinstance(v, (int, float)) and math.isfinite(v)]
+            if len(_valid) >= 30:          # 与 _sd_diff 的 len(hist)>=30 同门槛
+                _d_mr = sum(_valid) / len(_valid) - s_t
+                if abs(_d_mr) > 1e-9:      # 基准也给了方向才纳入, 保持同分母
+                    mr_n += 1
+                    mr_hit += 1 if d_act * _d_mr > 0 else 0
+                    mr_model_hit += ok
         lo, hi = r.get("lo"), r.get("hi")
         if lo is not None and hi is not None:
             n_cov += 1
@@ -190,6 +212,16 @@ def audit_rows(rows, dates, scores, horizon=30, min_n=30):
         "n_big": n_big,
         "coverage": round(cov / n_cov, 3) if n_cov else None,
         "brier": round(sum(br) / len(br), 4) if br else None,
+        # [2026-12-31] R18 真样本外 meanrev 基准对照(与 walk-forward 的
+        #   dir_acc_meanrev / dir_edge_vs_meanrev 同口径, 但用的是真前瞻样本)。
+        #   dir_model 是同一子集上主推演的命中率 —— 与 dir_all 分母可能不同(基准
+        #   无方向/历史不足的行被剔除), 对比必须用 dir_model 而非 dir_all。
+        "meanrev": {
+            "dir": round(mr_hit / mr_n, 3) if mr_n else None,
+            "dir_model": round(mr_model_hit / mr_n, 3) if mr_n else None,
+            "edge": round((mr_model_hit - mr_hit) / mr_n, 3) if mr_n else None,
+            "n": int(mr_n),
+        },
         # [2026-11-27] R12 p_up 校准对照: 均值/实际率/偏差/两个基准 Brier。
         #   恒定基准率 Brier = p*(1-p) (p=实际上升率) 是"只用基准率、不用模型"的下界;
         #   瞎猜 = 0.25。若模型 Brier 差于这两者, 说明概率值没有校准价值(排序 AUC 可能仍在)。

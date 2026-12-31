@@ -31,6 +31,7 @@
   1 = 数据契约破损(文件缺失/坏 JSON/序列长度与日历不一致) —— 拒绝按错位下标出报告
 """
 import json
+import math
 import os
 import sys
 
@@ -41,7 +42,7 @@ sys.path.insert(0, BASE)
 # 这类两边各自硬编码、悄悄对不上的情况(此处不设 fallback —— obos_core 若导入失败,
 # 说明 compute.py 同样跑不起来, 安静降级只会让复核在错误期限上继续出数)。
 from obos_core import HORIZON
-from oos_audit import method_stats
+from oos_audit import method_stats, MR_WIN
 
 LOG = os.path.join(BASE, "data", "prediction_log.jsonl")
 OBOS = os.path.join(BASE, "data", "industry_obos.json")
@@ -170,6 +171,9 @@ def main():
     brier_n = 0
     # [2026-11-27] R12 p_up 校准对照累计(与 oos_audit.pup 同口径)
     pup_sum = pup_up = 0.0
+    # [2026-12-31] R18 meanrev 基准对照(与 oos_audit.meanrev / compute 结论同口径):
+    #   同一子集上同时统计「向历史均值回归」朴素基准与主推演命中, 保证可比。
+    mr_hit = mr_n = mr_model_hit = 0
     cov_hit = cov_n = 0
     # [2026-11-20] R11/B2 按实际变动幅度分档覆盖: [n, cov_hit]
     by_mag = {}
@@ -215,6 +219,17 @@ def main():
             if abs(real - s) >= 1.0:
                 f_n += 1
                 f_ok += hit
+            # [2026-12-31] R18: 与 oos_audit.audit_rows 完全同口径的 meanrev 基准
+            _t, _sc = dpos.get(r["asof"]), score_by_code.get(r["code"])
+            if _t is not None and _sc is not None:
+                _hist = _sc[max(0, _t - MR_WIN):_t + 1]
+                _valid = [v for v in _hist if isinstance(v, (int, float)) and math.isfinite(v)]
+                if len(_valid) >= 30:
+                    _d_mr = sum(_valid) / len(_valid) - s
+                    if abs(_d_mr) > 1e-9:
+                        mr_n += 1
+                        mr_hit += 1 if (real - s) * _d_mr > 0 else 0
+                        mr_model_hit += hit
         g = "cold" if s < 40 else ("hot" if s > 60 else "mid")
         st = by_regime.setdefault(g, [0, 0, 0.0, 0])
         if directed:
@@ -243,6 +258,16 @@ def main():
         # 不能当作真实命中率; 保留它只为与历史数字对照, 故一并说明。
         print("方向命中(%dd): %.1f%% (%d/%d)  [|实际变动|>=1 过滤口径, 条件于结果, 有偏, 仅供对照]"
               % (HORIZON, 100.0 * f_ok / f_n, f_ok, f_n))
+    # [2026-12-31] R18: 真样本外段同样必须带 meanrev 基准, 否则裸方向命中会被
+    #   读成"选行业能力"(R8 结论: 方向准确率主要来自分数自身均值回复)。
+    if mr_n:
+        _edge = (mr_model_hit - mr_hit) / mr_n
+        print("真样本外基准对照: 「向历史均值回归」朴素基准 %.1f%% (%d/%d) vs 主推演 %.1f%% (同 %d 行), "
+              "净优势 %+.1fpp%s"
+              % (100.0 * mr_hit / mr_n, mr_hit, mr_n, 100.0 * mr_model_hit / mr_n,
+                 mr_n, _edge * 100,
+                 "  ← 主推演有增量优势" if _edge > 0
+                 else "  ← 未超越朴素基准, 准确率仍主要来自分数内生回归"))
     if brier_n:
         print("p_up Brier  : %.4f (n=%d)  [越小越好; 0.25 = 瞎猜]" % (brier / brier_n, brier_n))
         # [2026-11-27] R12: 只报裸 Brier 无法判断概率是否有校准价值 —— 必须给两个对照基准。
