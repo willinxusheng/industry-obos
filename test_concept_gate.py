@@ -131,6 +131,10 @@ def run_checks(strict=True):
         fail("D: concept.html 缺数据或逻辑注入")
     if "样本外滚动实测覆盖约 50%" in app or "样本外滚动实测覆盖约50%" in app:
         fail("D: 前端回归 R16 写死覆盖率文案")
+    if 'id="fcNote"' not in html or "30 日未来走势推演" not in app:
+        fail("D: 缺 30 日未来走势推演解读")
+    if "dataZoom" not in app or "markArea" not in app or "stack: 'fc'" not in app:
+        fail("D: 预测图缺缩放/P25-P75 区间带/推演标注")
     if "超额收益" in app and "不做样本外绩效或超额收益宣称" not in app and "不做样本外绩效" not in html:
         fail("D: 前端存在无披露的绩效宣称")
     if len(EXCLUDED_TOPICS) < 1:

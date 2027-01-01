@@ -61,7 +61,8 @@
   .bar button{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:999px;
     padding:4px 12px;font-size:12px;cursor:pointer}
   .bar button.on{background:#2f3d4b;color:#f7f3ea;border-color:#2f3d4b}
-  #chart{width:100%;height:380px;display:none}
+  #chart{width:100%;height:430px;display:none}
+  #fcNote{margin:8px 0 10px;padding:8px 12px;background:#f7f9fc;border:1px solid var(--line);border-radius:10px;font-size:12px;line-height:1.8;color:var(--ink2)}
   .warn{background:#fff7ea;border:1px solid #f0dcb8;border-radius:10px;padding:10px 13px;font-size:12px;color:#7a5a2b;margin-top:10px}
   .disc{font-size:11.5px;color:var(--sub);margin-top:18px;line-height:1.8}
   @media(max-width:820px){.grid{grid-template-columns:repeat(2,1fr)}.scroll{overflow-x:auto}
@@ -103,6 +104,7 @@
   <div class="card" id="detailCard" style="display:none">
     <h2 id="detailTitle"></h2>
     <div id="detailNote" class="note" style="margin-bottom:8px"></div>
+    <div id="fcNote"></div>
     <div id="chart"></div>
   </div>
 
@@ -236,8 +238,37 @@
     });
   }
 
+  var DATES = (DATA.benchmark && DATA.benchmark.dates) || [];
+  var HORIZON = DATA.horizon || 30;
+  var DETAIL_DEFAULT_DAYS = 250; // 与主/二级看板一致：默认最近约 1 年 + 30 日推演段
+  var zoomFull = false;
+
+  /* 首屏直出方向与区间解读（与 echarts / series.js 解耦，点击即出） */
+  function renderFcNote(x) {
+    var el = document.getElementById('fcNote');
+    if (!el) return;
+    var f = x.forecast || {};
+    var fcEnd = f.median && f.median.length ? f.median[f.median.length - 1] : null;
+    var lo = f.p25 && f.p25.length ? f.p25[f.p25.length - 1] : null;
+    var hi = f.p75 && f.p75.length ? f.p75[f.p75.length - 1] : null;
+    var dirWord = '-';
+    if (typeof fcEnd === 'number' && typeof x.cur_score === 'number') {
+      dirWord = fcEnd > x.cur_score + 3 ? '升温' : (fcEnd < x.cur_score - 3 ? '降温' : '震荡');
+    }
+    var endDate = (f.future_dates || [])[HORIZON - 1] || '-';
+    el.innerHTML =
+      '<b>30 日未来走势推演：' + dirWord + '</b> · 当前 ' + fmt(x.cur_score) +
+      ' → 推演中位 ' + fmt(fcEnd) + '（' + esc(endDate) + '）' +
+      ' · 类比池 P25–P75 末值 ' + fmt(lo) + ' ~ ' + fmt(hi) +
+      ' · p_up ' + fmt(f.p_up, 3) + '（类比池 ' + (f.pool || 0).toLocaleString() +
+      ' 段 / 实用近邻 ' + (f.n_used || 0) + '）' +
+      '<br/><span class="note">与一级/二级看板同口径的 30 交易日类比推演（AnalogLib + base_combo，严格 PIT 无未来泄漏）。' +
+      '概念面板首版<b>未做历史区间宽度校准</b>，带宽仅代表类比池离散度，<b>推演的价值在方向与不确定性，不在精确点位，不作交易依据</b>。</span>';
+  }
+
   function showDetail(code) {
     selCode = code;
+    zoomFull = false;
     renderTable();
     var x = list.filter(function (v) { return v.code === code; })[0];
     if (!x) return;
@@ -249,37 +280,139 @@
       ' / 偏热 ' + fmt(x.hot_line) + ' / 偏冷 ' + fmt(x.cold_line) + ' / 超卖 ' + fmt(x.os_line) +
       ' · 30日推演 p_up ' + fmt(x.forecast && x.forecast.p_up, 3) +
       ' · <b>区间未做历史宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据</b>';
+    renderFcNote(x);
     ensureSeries(function () { ensureEcharts(function () { drawChart(x); }); });
   }
 
   function drawChart(x) {
     var s = (typeof CONCEPT_SERIES !== 'undefined' && CONCEPT_SERIES[x.code]) || {};
-    var dates = (DATA.benchmark && DATA.benchmark.dates) || [];
     var f = x.forecast || {};
     var future = f.future_dates || [];
+    var labels = DATES.concat(future);
+    var n = DATES.length;
     var box = document.getElementById('chart');
     box.style.display = 'block';
     if (!window.__conceptChart) window.__conceptChart = echarts.init(box);
-    var series = [
-      { name: '超买超卖分', type: 'line', data: s.score || [], showSymbol: false, lineStyle: { width: 1.8, color: '#41617e' } },
-      { name: '动态超买线', type: 'line', data: s.ob_series || [], showSymbol: false, lineStyle: { width: 1, color: '#b1493f', type: 'dashed' } },
-      { name: '动态超卖线', type: 'line', data: s.os_series || [], showSymbol: false, lineStyle: { width: 1, color: '#3c8168', type: 'dashed' } }
-    ];
-    if (f.median && f.median.length) {
-      var pad = new Array(Math.max(0, dates.length - 1)).concat([x.cur_score]);
-      series.push({ name: '30日推演中位', type: 'line',
-        data: pad.concat(f.median), showSymbol: false,
-        lineStyle: { width: 1.6, color: '#a98b5d', type: 'dotted' } });
+    var chart = window.__conceptChart;
+
+    // 历史曲线 + 未来 30 日空位（与推演中位在同一时间轴上衔接）
+    var score = s.score || x.score || [];
+    var hist = score.slice();
+    for (var i = 0; i < HORIZON; i++) hist.push(null);
+
+    var hasFc = !!(f.median && f.median.length && f.p25 && f.p75);
+    var med = [], base = [], band = [];
+    for (var j = 0; j < n - 1; j++) { med.push(null); base.push(null); band.push(null); }
+    med.push(hasFc ? x.cur_score : null);
+    base.push(hasFc ? x.cur_score : null);
+    band.push(hasFc ? 0 : null);
+    for (var k = 0; k < HORIZON; k++) {
+      if (hasFc && f.median[k] !== null && f.p25[k] !== null && f.p75[k] !== null) {
+        med.push(f.median[k]);
+        base.push(f.p25[k]);
+        band.push(+(+f.p75[k] - +f.p25[k]).toFixed(1));
+      } else { med.push(null); base.push(null); band.push(null); }
     }
-    window.__conceptChart.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { data: series.map(function (v) { return v.name; }), bottom: 0 },
-      grid: { left: 44, right: 16, top: 24, bottom: 52 },
-      xAxis: { type: 'category', data: dates.concat(future), boundaryGap: false },
-      yAxis: { type: 'value', min: 0, max: 100 },
+
+    // PIT 动态阈值、相对强度分位、概念指数：未来段一律留空，绝不外推历史值
+    var obS = (s.ob_series || []).slice(), osS = (s.os_series || []).slice();
+    var rsArr = (s.rs_pct || []).slice(), idxLine = (s.close || []).slice();
+    for (var q = 0; q < HORIZON; q++) {
+      obS.push(null); osS.push(null); rsArr.push(null); idxLine.push(null);
+    }
+
+    // 底部时间轴：每月首个交易日打完整 YYYY-MM-DD 标签（首尾必标）+ hideOverlap
+    var showIdx = [];
+    for (var si = 0; si < labels.length; si++) {
+      if (si === 0) { showIdx.push(true); continue; }
+      showIdx.push(labels[si].slice(0, 7) !== labels[si - 1].slice(0, 7));
+    }
+    if (labels.length) showIdx[labels.length - 1] = true;
+
+    var showStart = zoomFull ? 0 : Math.max(0, n - DETAIL_DEFAULT_DAYS);
+    var showEnd = labels.length - 1;
+    var o = x.ob_line, u = x.os_line, h = x.hot_line, c = x.cold_line;
+    var series = [
+      { name: '超买超卖分', type: 'line', data: hist, showSymbol: false, smooth: 0.25, z: 5, lineStyle: { width: 1.6 } },
+      { name: '动态超买线', type: 'line', data: obS, showSymbol: false, smooth: 0.2, z: 2,
+        lineStyle: { width: 1.1, type: 'dashed', color: COLORS.ob }, itemStyle: { color: COLORS.ob } },
+      { name: '动态超卖线', type: 'line', data: osS, showSymbol: false, smooth: 0.2, z: 2,
+        lineStyle: { width: 1.1, type: 'dashed', color: COLORS.os }, itemStyle: { color: COLORS.os } },
+      { name: '相对强度分位', type: 'line', data: rsArr, showSymbol: false, smooth: 0.25, z: 4,
+        lineStyle: { width: 1.2, type: 'dotted', color: COLORS.mid }, itemStyle: { color: COLORS.mid } },
+      { name: '推演中位', type: 'line', data: med, showSymbol: false, smooth: 0.25, z: 6,
+        lineStyle: { width: 2, type: 'dashed', color: '#41617e' }, itemStyle: { color: '#41617e' },
+        markArea: hasFc && future.length >= 2 ? {
+          silent: true, itemStyle: { color: 'rgba(169,139,93,.10)' },
+          label: { show: true, position: 'insideTop', color: '#a98b5d', fontSize: 11 },
+          data: [[{ xAxis: future[0], name: '30日推演' }, { xAxis: future[future.length - 1] }]]
+        } : undefined },
+      // base + band 堆叠出 P25–P75 不确定性带（与主/二级同款，未做宽度校准）
+      { name: 'base', type: 'line', data: base, stack: 'fc', showSymbol: false,
+        lineStyle: { opacity: 0 }, itemStyle: { opacity: 0 }, silent: true, legendHoverLink: false },
+      { name: 'band', type: 'line', data: band, stack: 'fc', showSymbol: false,
+        lineStyle: { opacity: 0 }, itemStyle: { opacity: 0 }, silent: true, legendHoverLink: false,
+        areaStyle: { color: 'rgba(169,139,93,.22)' } },
+      { name: '概念指数', type: 'line', yAxisIndex: 1, data: idxLine, showSymbol: false, smooth: 0.25, z: 3,
+        lineStyle: { width: 1, color: '#a98b5d' }, itemStyle: { color: '#a98b5d' } }
+    ];
+
+    chart.setOption({
+      animationDuration: 600,
+      tooltip: { trigger: 'axis',
+        formatter: function (ps) {
+          if (!ps || !ps.length) return '';
+          var idx = ps[0].dataIndex;
+          var txt = ps[0].axisValueLabel;
+          ps.forEach(function (p) {
+            if (p.value === null || p.value === undefined) return;
+            if (p.seriesName === 'base' || p.seriesName === 'band') return;
+            var line = p.marker + p.seriesName + ': ' + fmt(p.value, p.seriesName === '概念指数' ? 2 : 1);
+            if (p.seriesName === '推演中位' && idx >= n && f.p25 && f.p75) {
+              var kk = idx - n;
+              if (f.p25[kk] !== null && f.p75[kk] !== null) {
+                line += ' <span class="note">[P25–P75 ' + fmt(f.p25[kk]) + '~' + fmt(f.p75[kk]) + ']</span>';
+              }
+            }
+            txt += '<br/>' + line;
+          });
+          return txt;
+        } },
+      legend: { data: ['超买超卖分', '相对强度分位', '推演中位', '概念指数', '动态超买线', '动态超卖线'],
+        top: 2, itemGap: 14, textStyle: { fontSize: 11, color: '#687482' } },
+      grid: { left: 44, right: 58, top: 34, bottom: 62 },
+      xAxis: { type: 'category', data: labels, boundaryGap: false,
+        axisLabel: { color: '#687482', fontSize: 10, hideOverlap: true,
+          formatter: function (v, idx) { return showIdx[idx] ? v : ''; } },
+        axisLine: { lineStyle: { color: '#d8dce2' } } },
+      yAxis: [
+        { type: 'value', min: 0, max: 100, name: '分(0-100)', nameTextStyle: { fontSize: 11, color: '#687482' },
+          splitLine: { lineStyle: { color: '#f0f2f6' } }, axisLabel: { color: '#687482' } },
+        { type: 'value', scale: true, name: '概念指数', position: 'right',
+          nameTextStyle: { fontSize: 11, color: '#a98b5d' }, axisLabel: { color: '#a98b5d' }, splitLine: { show: false } }
+      ],
+      // 历史分着色与该概念当前 PIT 五档阈值一致（与主/二级同口径）
+      visualMap: { show: false, seriesIndex: 0, dimension: 1, pieces: [
+        { gte: o, color: COLORS.ob },
+        { gte: h, lt: o, color: COLORS.hot },
+        { gt: c, lt: h, color: COLORS.mid },
+        { gt: u, lte: c, color: COLORS.cold },
+        { lte: u, color: COLORS.os }
+      ] },
+      dataZoom: [
+        { type: 'inside', xAxisIndex: 0, startValue: showStart, endValue: showEnd },
+        { type: 'slider', xAxisIndex: 0, height: 18, bottom: 6,
+          startValue: showStart, endValue: showEnd,
+          borderColor: '#d8dce2', fillerColor: 'rgba(169,139,93,.14)' }
+      ],
       series: series
     }, true);
-    window.__conceptChart.resize();
+    chart.resize();
+    // 双击在「最近约 1 年 + 推演段」与「全量历史」间切换（同主看板交互）
+    if (!window.__conceptDblBound && chart.getZr && chart.getZr()) {
+      window.__conceptDblBound = true;
+      chart.getZr().on('dblclick', function () { zoomFull = !zoomFull; drawChart(x); });
+    }
   }
 
   document.getElementById('scopeNote').innerHTML =
