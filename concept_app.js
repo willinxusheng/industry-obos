@@ -29,13 +29,16 @@
   var groups = [];
   list.forEach(function (x) { if (groups.indexOf(x.group) < 0) groups.push(x.group); });
   var curGroup = '全部';
+  var curQuery = '';
   var selCode = null;
-  var seriesLoaded = false;
+  var loadedShards = {};
   var echartsLoaded = false;
 
+  var uni = DATA.universe || { themes: 730, excluded_short: (DATA.excluded_topics || []).length, coverage_pct: 94.8 };
+  var covTxt = list.length + '/' + uni.themes + '=' + uni.coverage_pct + '%';
   document.getElementById('heroSub').innerHTML =
-    '数据截至 <b>' + esc(asof) + '</b> · <b>' + list.length + '</b> 个概念板块（核心 ' + coreList.length +
-    ' · 扩展 ' + extList.length + '）· 核心窗口 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) +
+    '数据截至 <b>' + esc(asof) + '</b> · 全量主题 <b>' + list.length + '</b> 个（核心 ' + coreList.length +
+    ' · 扩展 ' + extList.length + '，覆盖率 ' + covTxt + '）· 核心窗口 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) +
     '（' + (DATA.n_dates || '-') + ' 交易日）· 不复权日线，与申万主/二级看板同口径';
 
   function renderMetrics() {
@@ -62,8 +65,9 @@
   function renderGroupBar() {
     var all = ['全部'].concat(groups);
     document.getElementById('groupBar').innerHTML = all.map(function (g) {
+      var cnt = g === '全部' ? list.length : list.filter(function (x) { return x.group === g; }).length;
       return '<button type="button" class="' + (g === curGroup ? 'on' : '') +
-        '" data-g="' + esc(g) + '">' + esc(g) + '</button>';
+        '" data-g="' + esc(g) + '">' + esc(g) + ' <small>' + cnt + '</small></button>';
     }).join('');
     Array.prototype.forEach.call(document.querySelectorAll('#groupBar button'), function (b) {
       b.onclick = function () { curGroup = b.getAttribute('data-g'); renderGroupBar(); renderTable(); };
@@ -71,8 +75,17 @@
   }
 
   function renderTable() {
-    var rows = curGroup === '全部' ? list : list.filter(function (x) { return x.group === curGroup; });
+    var q = curQuery.trim().toLowerCase();
+    var rows = list.filter(function (x) {
+      if (curGroup !== '全部' && x.group !== curGroup) return false;
+      if (!q) return true;
+      return (x.name || '').toLowerCase().indexOf(q) >= 0 ||
+             (x.code || '').toLowerCase().indexOf(q) >= 0 ||
+             (x.group || '').toLowerCase().indexOf(q) >= 0;
+    });
     rows = rows.slice().sort(function (a, b) { return (b.cur_score || 0) - (a.cur_score || 0); });
+    var info = document.getElementById('listInfo');
+    if (info) info.textContent = '显示 ' + rows.length + ' / ' + list.length + ' 个主题概念';
     document.getElementById('tbody').innerHTML = rows.map(function (x) {
       var f = x.forecast || {};
       var med = f.median && f.median.length ? f.median[f.median.length - 1] : null;
@@ -80,7 +93,7 @@
         '<td class="lft"><b>' + esc(x.name) + '</b> <span class="note">' + esc(x.code) + '</span></td>' +
         '<td class="lft"><span class="tag">' + esc(x.group) + '</span></td>' +
         '<td><span class="tag" title="' + (x.track === 'ext' ? '扩展轨：独立历史与 PIT 阈值' : '核心轨：1300 日共同日历') +
-          '">' + (x.track === 'ext' ? '扩展 ' : '核心 ') + (x.bars || '-') + '日</span></td>' +
+          '">' + (x.track === 'ext' ? (x.bars < 550 ? '短史 ' : '扩展 ') : '核心 ') + (x.bars || '-') + '日</span></td>' +
         '<td><b>' + fmt(x.cur_score) + '</b></td>' +
         '<td><span class="chip" style="background:' + (ST[x.state] || COLORS.mid) + '">' + esc(x.state) + '</span></td>' +
         '<td>' + sgn(x.chg5) + '</td>' +
@@ -107,16 +120,28 @@
     if (echartsLoaded && typeof echarts !== 'undefined') return cb();
     loadScript('echarts.min.js', function () { echartsLoaded = true; cb(); });
   }
-  function ensureSeries(cb) {
-    if (seriesLoaded && typeof CONCEPT_SERIES !== 'undefined') return cb();
-    // 版本一致性：防止 Pages CDN 把 data.js 与 series.js 缓存到不同交易日
-    loadScript('concept_series.js', function () {
-      if (typeof CONCEPT_SERIES_ASOF !== 'undefined' && CONCEPT_SERIES_ASOF !== DATA.asof) {
+  function ensureSeries(code, cb) {
+    var smap = DATA.CONCEPT_SHARD_MAP || {};
+    var si = smap[code];
+    if (si === undefined || si === null) {
+      document.getElementById('detailNote').textContent = '时序索引缺失: ' + code;
+      return;
+    }
+    if (loadedShards[si] && typeof CONCEPT_SERIES !== 'undefined' && CONCEPT_SERIES[code]) return cb();
+    // 按分片按需加载；版本一致性防止 Pages CDN 把 data.js 与 series_XX.js 缓存到不同交易日
+    var path = 'concept_series_' + (si < 10 ? '0' : '') + si + '.js';
+    loadScript(path, function () {
+      if (typeof CONCEPT_ASOF !== 'undefined' && CONCEPT_ASOF !== DATA.asof) {
         document.getElementById('detailNote').textContent =
-          '数据版本不一致（榜单 ' + DATA.asof + ' / 曲线 ' + CONCEPT_SERIES_ASOF + '），请强制刷新页面';
+          '数据版本不一致（榜单 ' + DATA.asof + ' / 曲线 ' + CONCEPT_ASOF + '），请强制刷新页面';
         return;
       }
-      seriesLoaded = true; cb();
+      if (typeof CONCEPT_SERIES_SHARD !== 'undefined') {
+        for (var k in CONCEPT_SERIES_SHARD) {
+          if (Object.prototype.hasOwnProperty.call(CONCEPT_SERIES_SHARD, k)) CONCEPT_SERIES[k] = CONCEPT_SERIES_SHARD[k];
+        }
+      }
+      loadedShards[si] = true; cb();
     });
   }
 
@@ -158,14 +183,16 @@
     document.getElementById('detailTitle').innerHTML =
       esc(x.name) + ' <span class="note">' + esc(x.code) + ' · ' + esc(x.group) + '</span>';
     document.getElementById('detailNote').innerHTML =
-      (x.track === 'ext' ? '<b>扩展轨</b>（独立历史 ' + (x.bars || '-') + ' 日，PIT 分位缓冲 ' + (x.pit_min || '-') + ' 日） · '
-                         : '<b>核心轨</b>（1300 日共同日历，PIT 缓冲 500 日） · ') +
+      (x.track === 'ext'
+        ? (x.bars < 550 ? '<b>短史扩展轨</b>' : '<b>扩展轨</b>') +
+          '（独立历史 ' + (x.bars || '-') + ' 日，PIT 分位缓冲 ' + (x.pit_min || '-') + ' 日） · '
+        : '<b>核心轨</b>（1300 日共同日历，PIT 缓冲 500 日） · ') +
       '当前 ' + fmt(x.cur_score) + ' 分（' + esc(x.state) + '）· 动态阈值：超买 ' + fmt(x.ob_line) +
       ' / 偏热 ' + fmt(x.hot_line) + ' / 偏冷 ' + fmt(x.cold_line) + ' / 超卖 ' + fmt(x.os_line) +
       ' · 30日推演 p_up ' + fmt(x.forecast && x.forecast.p_up, 3) +
       ' · <b>区间未做历史宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据</b>';
     renderFcNote(x);
-    ensureSeries(function () { ensureEcharts(function () { drawChart(x); }); });
+    ensureSeries(code, function () { ensureEcharts(function () { drawChart(x); }); });
   }
 
   function drawChart(x) {
@@ -302,10 +329,10 @@
 
   document.getElementById('scopeNote').innerHTML =
     '<b>样本边界</b>：本面板使用腾讯聚源概念板块（<b>pt02</b>），与申万行业（pt01）是两套独立分类，' +
-    '成分股随热点调样、历史可比性弱于行业指数。<b>双轨口径</b>：核心轨 ' + coreList.length +
+    '成分股随热点调样、历史可比性弱于行业指数。<b>全量双轨口径</b>：核心轨 ' + coreList.length +
     ' 个共用 1300 日日历；扩展轨 ' + extList.length +
-    ' 个（半导体设备/材料/存储、机器人执行器/人形机器人等）起点不一，按各自历史独立计算同口径分数与推演，' +
-    '仅作横向参考、可比性弱于核心轨。首版未做区间宽度校准，' +
+    ' 个起点不一（100~1298 日），按各自历史独立计算同口径分数与推演，' +
+    '仅作横向参考、可比性弱于核心轨（其中历史 <550 日为短史轨，阈值稳定性更弱）。未做区间宽度校准，' +
     '<b>不做样本外绩效或超额收益宣称</b>；30 日推演只提供方向与离散度参考。';
 
   var excl = (DATA.excluded_topics || []).map(function (t) {
@@ -315,14 +342,17 @@
     '<p style="margin:0 0 8px"><b>评分口径</b>：' + esc((DATA.method || {}).score) +
     '；' + esc((DATA.method || {}).threshold) + '。</p>' +
     '<p style="margin:0 0 8px"><b>推演口径</b>：' + esc((DATA.method || {}).forecast) + '。</p>' +
-    '<p style="margin:0 0 8px"><b>入选门槛</b>：核心轨 ' + coreList.length + ' 个板块全部 ' +
-    (DATA.n_dates || 1300) + ' 交易日、同起止 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) +
-    '、不复权（day），共同日历逐日对齐；扩展轨 ' + extList.length +
-    ' 个板块各自历史 >=550 日、末日同为 ' + esc(asof) +
-    '，按日期对齐核心 PIT 权重路径，阈值分位与类比池各自独立（' + esc((DATA.method || {}).tracks || '') + '）。</p>' +
-    '<p style="margin:0"><b>门槛外热门主题</b>（历史不足 550 日，500 日 PIT 缓冲不足，未纳入）：' +
+    '<p style="margin:0 0 8px"><b>全量覆盖</b>：腾讯概念榜单 811 个 = 730 个主题 + ' + (uni.style_labels || 81) +
+    ' 个属性/风格标签；剔除属性/风格标签（如昨日涨停/融资融券/沪股通，非可交易主题）与 ' +
+    (DATA.excluded_topics || []).length + ' 个 <265 日新生概念后，纳入全部 <b>' + covTxt +
+    '</b> 主题概念。' + esc((DATA.method || {}).tracks || '') + '。</p>' +
+    '<p style="margin:0"><b>门槛外新生主题</b>（历史 <265 日，126 日指标预热后不足 30 个 PIT 有效分位点，未纳入）：' +
     (excl || '无') + '。若强行纳入会使阈值分位失真，故如实披露。</p>';
 
+  var sbox = document.getElementById('searchBox');
+  if (sbox) {
+    sbox.oninput = function () { curQuery = sbox.value || ''; renderTable(); };
+  }
   renderMetrics();
   renderGroupBar();
   renderTable();

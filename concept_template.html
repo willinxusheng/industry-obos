@@ -80,7 +80,7 @@
     <nav class="vnav" aria-label="看板切换">
       <a href="index.html">一级行业总览 <small>31 个</small></a>
       <a href="sub.html">二级行业细分 <small>109 个</small></a>
-      <a class="on" href="concept.html">概念板块 <small>20 个</small></a>
+      <a class="on" href="concept.html">概念板块 <small>692 个</small></a>
     </nav>
   </div>
   <div class="grid" id="metricGrid"></div>
@@ -88,6 +88,11 @@
   <div class="card">
     <h2>概念板块排名 <span class="note">红=超买/上涨，绿=超卖/下跌（A股约定）· 点击任意行查看历史曲线与 30 日推演</span></h2>
     <div class="bar" id="groupBar"></div>
+    <div class="bar" style="justify-content:space-between">
+      <input id="searchBox" type="search" placeholder="搜索概念名称或代码，如 半导体 / 存储 / 机器人 / pt02GN2328"
+        style="width:390px;max-width:100%;padding:6px 12px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--ink2)"/>
+      <span class="note" id="listInfo"></span>
+    </div>
     <div class="scroll">
       <table>
         <thead><tr>

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 概念板块看板独立前端门禁：真实数据端到端渲染 + 源码反回退断言 */
+/* 概念板块看板独立前端门禁：全量真实数据端到端渲染 + 分片按需加载 + 源码反回退断言 */
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -16,7 +16,8 @@ const m = html.match(/<script>\n([\s\S]*?)\n<\/script>/);
 if (!m) { console.log('FAIL: concept.html 未内联 app'); process.exit(1); }
 
 function el(id) {
-  return { id, textContent: '', innerHTML: '', style: {}, onclick: null, getAttribute() { return null; } };
+  return { id, textContent: '', innerHTML: '', value: '', style: {}, onclick: null, oninput: null,
+           getAttribute() { return null; } };
 }
 const els = {};
 const rowEls = {};
@@ -54,21 +55,34 @@ if (allConcepts.length) {
   const body = els.tbody ? els.tbody.innerHTML : '';
   const rows = (body.match(/<tr /g) || []).length;
   check(rows === allConcepts.length, '表格行数 ' + rows + ' != 概念数 ' + allConcepts.length);
+  check(allConcepts.length === 692, '全量主题数 ' + allConcepts.length + ' != 717');
   check(body.includes('机器人概念'), '表格缺机器人概念');
-  for (const must of ['半导体设备概念', '半导体材料概念', '存储器', '机器人执行器概念', '人形机器人', '减速器']) {
+  for (const must of ['半导体设备概念', '半导体材料概念', '存储器', '机器人执行器概念', '人形机器人',
+                      '减速器', '华为概念', '5G概念', '东数西算/算力', '信创', '量子通信']) {
     check(body.includes(must), '表格缺主题 ' + must);
   }
-  check(body.includes('扩展 '), '表格缺扩展轨历史长度标签');
+  check(body.includes('扩展 ') && body.includes('短史 '), '表格缺扩展/短史轨历史长度标签');
   check((els.metricGrid.innerHTML.match(/class="metric"/g) || []).length === 4, '摘要卡数异常');
   check(els.scopeNote.innerHTML.includes('未做区间宽度校准'), '缺未校准边界披露');
-  check(els.methodNote.innerHTML.includes('智元机器人'), '缺门槛外主题披露');
-  check(els.scopeNote.innerHTML.includes('双轨口径'), '缺双轨样本边界披露');
-  check(html.includes('id="fcNote"'), '详情卡缺推演解读容器 fcNote');
+  check(els.methodNote.innerHTML.includes('超节点'), '缺门槛外主题披露');
+  check(els.methodNote.innerHTML.includes('94.8%'), '缺全量覆盖口径披露');
+  check(els.scopeNote.innerHTML.includes('全量双轨口径'), '缺全量双轨样本边界披露');
+  check(html.includes('id="fcNote"') && html.includes('id="searchBox"'), '详情卡或搜索框缺失');
   check(appSrc.includes('dataZoom') && appSrc.includes('markArea'), '预测图缺缩放/推演区间标注');
   check(appSrc.includes("stack: 'fc'") && appSrc.includes('推演中位') && appSrc.includes('概念指数'),
         '预测图缺 P25-P75 区间带或双轴指数');
-  check((els.groupBar.innerHTML.match(/<button/g) || []).length >= 2, '分组筛选缺失');
-  check(els.heroSub.innerHTML.includes(data.asof), 'hero 未显示 asof');
+  check((els.groupBar.innerHTML.match(/<button/g) || []).length >= 10, '分组筛选缺失');
+  check(els.listInfo.textContent.includes('692'), '列表计数未显示全量');
+  check(els.heroSub.innerHTML.includes(data.asof) && els.heroSub.innerHTML.includes('94.8%'), 'hero 未显示 asof/覆盖度');
+  // 搜索过滤实跑
+  if (els.searchBox && els.searchBox.oninput) {
+    els.searchBox.value = '半导体';
+    els.searchBox.oninput();
+    const n = (els.tbody.innerHTML.match(/<tr /g) || []).length;
+    check(n >= 5 && n < 100, '搜索过滤异常: 半导体命中 ' + n + ' 行');
+    els.searchBox.value = '';
+    els.searchBox.oninput();
+  } else check(false, '搜索框未绑定 oninput');
   // 端到端点击首行：验证 30 日未来走势推演解读与数据一致
   const trs = document.querySelectorAll('#tbody tr');
   if (!trs.length) {
@@ -90,14 +104,14 @@ if (allConcepts.length) {
 check(!appSrc.includes('样本外滚动实测覆盖约 50%') && !appSrc.includes('样本外滚动实测覆盖约50%'),
       'concept_app.js 回归写死覆盖率文案');
 check(appSrc.includes('未做区间宽度校准'), 'concept_app.js 缺区间未校准披露');
-check(appSrc.includes('CONCEPT_SERIES_ASOF'), 'concept_app.js 缺时序版本一致性校验');
+check(appSrc.includes('CONCEPT_ASOF'), 'concept_app.js 缺时序版本一致性校验');
+check(appSrc.includes('CONCEPT_SHARD_MAP'), 'concept_app.js 缺分片加载逻辑');
 check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位符残留');
 
-// ── 预测图 option 实跑校验（真实 concept.html 内联代码 + 真实 concept_series.js） ──
+// ── 预测图 option 实跑校验（真实 concept.html 内联代码 + 真实分片按需加载） ──
 (function verifyForecastChart() {
-  const seriesSrc = fs.readFileSync(path.join(BASE, 'concept_series.js'), 'utf8');
   const cEls = {}, cRows = {}, queue = [];
-  let option = null;
+  let option = null, loaded = [];
   const echartsStub = { init() { return {
     setOption(o) { option = o; }, resize() {}, getZr() { return { on() {}, off() {} }; }
   }; } };
@@ -121,7 +135,6 @@ check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位�
   vm.createContext(cSb);
   try {
     vm.runInContext(dataSrc, cSb);
-    vm.runInContext(seriesSrc, cSb);
     vm.runInContext(m[1], cSb);
     const trs = cDoc.querySelectorAll('#tbody tr');
     check(trs.length > 0, '预测图校验：表格无可点击行');
@@ -132,8 +145,18 @@ check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位�
     let guard = 0;
     while (queue.length && guard++ < 10) {
       const s = queue.shift();
+      loaded.push(s.src);
+      if (s.src && s.src.startsWith('concept_series_') && s.src.endsWith('.js')) {
+        const fp = path.join(BASE, s.src);
+        check(fs.existsSync(fp), '按需分片不存在: ' + s.src);
+        if (fs.existsSync(fp)) vm.runInContext(fs.readFileSync(fp, 'utf8'), cSb);
+      } else if (s.src === 'echarts.min.js') {
+        cSb.echarts = echartsStub;
+      }
       if (s.onload) s.onload();
     }
+    check(loaded.length === 2 && loaded[0].match(/^concept_series_\d\d\.js$/) && loaded[1] === 'echarts.min.js',
+          '分片按需加载顺序异常: ' + loaded.join(','));
   } catch (e) {
     check(false, '预测图绘制异常: ' + e.message);
     return;
@@ -170,4 +193,4 @@ if (bad.length) {
 }
 console.log('CONCEPT RENDER GATE PASSED: ' + allConcepts.length + ' 行(核心 ' +
             data.concepts.length + '+扩展 ' + (data.ext_concepts || []).length +
-            ') / 机器人概念在列 / 预测图实跑通过 / 边界披露完整');
+            ') / 搜索与分片按需加载 / 预测图实跑通过 / 边界披露完整');

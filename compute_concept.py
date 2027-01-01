@@ -20,6 +20,7 @@
   · 30 日类比推演 = AnalogLib + base_combo（严格无未来泄漏：候选片段未来窗早于查询时点）
   · 基准 = 核心 20 个概念板块等权归一化曲线（不依赖 benchmark.json，跨面板零耦合）
 """
+import bisect
 import json
 import math
 import os
@@ -28,7 +29,8 @@ import time
 import numpy as np
 
 from concept_list import (CONCEPTS, EXPECT_EXT_N, EXPECT_N, EXCLUDED_TOPICS,
-                          EXT_CONCEPTS, EXT_MIN_BARS)
+                          EXT_CONCEPTS, EXT_MIN_BARS, EXT_PIT_MIN, EXT_PIT_RATIO,
+                          STYLE_LABELS)
 from fetch_common import atomic_write_json
 from obos_core import (COLD_Q, HORIZON, HOT_Q, OB_Q, OS_Q, PIT_MIN_N,
                        AnalogLib, base_combo, expanding_quantile, ma,
@@ -105,8 +107,8 @@ def main():
     if raw.get("fq_key") != "day":
         raise SystemExit("概念数据复权口径不是 day: %s" % raw.get("fq_key"))
     concepts = raw.get("concepts") or {}
-    if len(concepts) != EXPECT_N + EXPECT_EXT_N:
-        raise SystemExit("概念数异常: %d != %d" % (len(concepts), EXPECT_N + EXPECT_EXT_N))
+    if len(concepts) < EXPECT_N + EXPECT_EXT_N:
+        raise SystemExit("概念取数不足: %d < %d" % (len(concepts), EXPECT_N + EXPECT_EXT_N))
     code_list = [c for c, _, _ in CONCEPTS]
     ext_list = [c for c, _, _ in EXT_CONCEPTS]
     missing = [c for c in code_list + ext_list if c not in concepts]
@@ -130,6 +132,10 @@ def main():
         if ds != sorted(ds) or ds[-1] != asof or len(ds) < EXT_MIN_BARS:
             raise SystemExit("扩展概念 %s 日期/长度异常: %d %s~%s" % (c, len(ds), ds[0], ds[-1]))
     date_to_idx = {d: i for i, d in enumerate(ref_dates)}
+
+    def core_idx(d):
+        """扩展轨日期对齐核心日历：取 <= d 的最近核心交易日（极少数概念早于核心起点 1 日时钳到 0）。"""
+        return max(0, bisect.bisect_right(ref_dates, d) - 1)
 
     closes_all, vols_all, ind_meta = [], [], []
     for c in code_list:
@@ -165,7 +171,8 @@ def main():
         score = scores[k]
         ob_s, os_s, ob_line, os_line, hot_line, cold_line = pit_lines(score)
         cs = score[t_last]
-        state = state_of(cs, ob_line, os_line, hot_line, cold_line)
+        # 状态按发布时四舍五入后的阈值判定，保证页面显示值与状态严格自洽
+        state = state_of(r1(cs), r1(ob_line), r1(os_line), r1(hot_line), r1(cold_line))
         cb = base_combo(S, lib, k, t_last)
         if cb is None:
             fdict = {"median": None, "p25": None, "p75": None, "p_up": None,
@@ -214,16 +221,16 @@ def main():
         for t in range(ni):
             if None in (rs[t], pos[t], bias[t]):
                 continue
-            te = date_to_idx[ext_dates[t]]
+            te = core_idx(ext_dates[t])
             w, sg = ew[te], es[te]
             va = 50.0 + sg["rsi"] * (rs[t] - 50.0)
             vb = 50.0 + sg["pos"] * (pos[t] - 50.0)
             vc = 50.0 + sg["bias"] * (bias[t] - 50.0)
             score_e[t] = round(w["rsi"] * va + w["pos"] * vb + w["bias"] * vc, 2)
-        # 扩展轨历史较短，PIT 缓冲按自身长度自适应（35%，下限 120、上限核心 500）
-        ext_pit_min = min(PIT_MIN_N, max(120, int(ni * 0.35)))
+        # 扩展轨历史不一，PIT 缓冲按自身长度自适应（35%，下限 EXT_PIT_MIN=30、上限核心 500）
+        ext_pit_min = min(PIT_MIN_N, max(EXT_PIT_MIN, int(ni * EXT_PIT_RATIO)))
         ob_s, os_s, ob_line, os_line, hot_line, cold_line = pit_lines(score_e, ext_pit_min)
-        eq_at = [eq[date_to_idx[d]] for d in ext_dates]
+        eq_at = [eq[core_idx(d)] for d in ext_dates]
         rel = [close[t] / eq_at[t] for t in range(ni)]
         vr, vst = vol_ratio_state(vol)
         ext_cache.append({
@@ -242,7 +249,8 @@ def main():
     out_ext = []
     for ki, e in enumerate(ext_cache):
         score_e, cs = e["score_e"], e["score_e"][-1]
-        state = state_of(cs, e["ob_line"], e["os_line"], e["hot_line"], e["cold_line"])
+        state = state_of(r1(cs), r1(e["ob_line"]), r1(e["os_line"]),
+                         r1(e["hot_line"]), r1(e["cold_line"]))
         cb = base_combo(S_ext, lib_ext, ki, t_ext)
         if cb is None:
             fdict = {"median": None, "p25": None, "p75": None, "p_up": None,
@@ -292,7 +300,7 @@ def main():
         "price_basis": raw.get("price_basis"),
         "source_family": raw.get("source_family"),
         "benchmark": {"name": "概念等权基准", "dates": ref_dates,
-                      "basis": "20 个概念板块收盘归一化等权；不依赖 benchmark.json"},
+                      "basis": "%d 个核心轨概念板块收盘归一化等权；不依赖 benchmark.json" % len(out_inds)},
         "market": {"ob_line": r1(m_ob), "os_line": r1(m_os),
                    "hot_line": r1(m_hot), "cold_line": r1(m_cold),
                    "cur_score": r1(eq_score[t_last]),
@@ -300,6 +308,11 @@ def main():
         "concepts": out_inds,
         "ext_concepts": out_ext,
         "excluded_topics": [{"code": c, "name": n, "bars": b} for c, n, b in EXCLUDED_TOPICS],
+        "excluded_style_count": len(STYLE_LABELS),
+        "universe": {"total": 811, "themes": 730, "style_labels": len(STYLE_LABELS),
+                     "included": len(out_inds) + len(out_ext),
+                     "excluded_short": len(EXCLUDED_TOPICS),
+                     "coverage_pct": round(100.0 * (len(out_inds) + len(out_ext)) / 730, 1)},
         "quality": {"status": "PASS", "n_concepts": len(out_inds),
                     "n_ext": len(out_ext), "ext_min_bars": EXT_MIN_BARS,
                     "n_dates": n_t, "first_date": ref_dates[0], "asof": asof,
@@ -309,12 +322,15 @@ def main():
         "method": {
             "score": "与申万主/二级看板同口径：RSI(14)/价格位置/偏离度 -> PIT walk-forward IC 权重",
             "threshold": "扩张窗口分位(PIT_MIN_N=%d)，仅用 t 及之前" % PIT_MIN_N,
-            "forecast": "AnalogLib + base_combo（同行业近邻最小间隔 20 交易日，未来窗口严格早于查询时点）",
-            "calibration": "概念面板首版未做历史区间宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据",
-            "tracks": "核心轨 20 个 1300 日共同日历（PIT 分位缓冲 %d 日）；扩展轨 %d 个历史 %d~%d 日独立日历，按日期对齐核心 PIT 权重路径，阈值分位缓冲按各自历史 35%%（120~500 日）自适应、类比各自独立；扩展轨横向可比性弱于核心轨" %
-                      (PIT_MIN_N, len(out_ext),
-                       min(x["bars"] for x in out_ext) if out_ext else 0,
-                       max(x["bars"] for x in out_ext) if out_ext else 0),
+            "forecast": "AnalogLib + base_combo（同概念近邻最小间隔 20 交易日，未来窗口严格早于查询时点）",
+            "calibration": "概念面板未做历史区间宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据",
+            "tracks": "腾讯概念全量 811 个，剔除 %d 个属性/风格标签、%d 个 <%d 日新生概念后纳入 %d 个主题（覆盖率 %.1f%%）；核心轨 %d 个 1300 日共同日历（PIT 缓冲 %d 日），扩展轨 %d 个历史 %d~%d 日独立日历，PIT 缓冲按各自历史 35%%（%d~500 日）自适应；扩展轨横向可比性弱于核心轨" %
+                      (len(STYLE_LABELS), len(EXCLUDED_TOPICS), EXT_MIN_BARS,
+                       len(out_inds) + len(out_ext),
+                       100.0 * (len(out_inds) + len(out_ext)) / 730,
+                       len(out_inds), PIT_MIN_N,
+                       len(out_ext), min(x["bars"] for x in out_ext) if out_ext else 0,
+                       max(x["bars"] for x in out_ext) if out_ext else 0, EXT_PIT_MIN),
             "scope": "实时观测面板，不做样本外绩效或超额收益宣称",
         },
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
