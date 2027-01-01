@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>A股概念板块超买超卖看板（独立面板）</title>
+<style>
+  :root {
+    --ink:#202a35; --ink2:#3c4754; --sub:#687482; --line:#e5e9ef; --bg:#eef1f5; --card:#fff;
+    --red:#b1493f; --green:#3c8168; --blue:#41617e; --gold:#a98b5d; --gold2:#c8a86a;
+    --shadow:0 1px 2px rgba(32,42,53,.05),0 8px 24px rgba(32,42,53,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;color:var(--ink);font-size:13px;line-height:1.6;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+    background:radial-gradient(1000px 500px at 50% -10%,rgba(65,97,126,.1),transparent 62%),linear-gradient(180deg,#f6f8fb,#e8ecf2)}
+  .wrap{max-width:1180px;margin:0 auto;padding:20px 16px 56px}
+  .hero{position:relative;overflow:hidden;color:#f6f2ea;border:1px solid #151d26;border-radius:20px;
+    padding:26px 30px 22px;margin-bottom:18px;box-shadow:var(--shadow);
+    background:radial-gradient(700px 260px at 84% -12%,rgba(200,168,106,.2),transparent 70%),
+               linear-gradient(128deg,#35424f,#25313e 48%,#1b2530)}
+  .hero::after{content:'';position:absolute;left:14px;top:0;right:14px;height:3px;border-radius:0 0 3px 3px;
+    background:linear-gradient(90deg,rgba(200,168,106,.12),#c8a86a 42%,rgba(169,139,93,.1))}
+  .hero h1{margin:0;font-size:23px;letter-spacing:1.5px;font-weight:800;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .badge{font-size:11px;font-weight:600;letter-spacing:.8px;border:1px solid rgba(200,180,140,.55);
+    color:#e3c98f;padding:2px 11px;border-radius:999px;background:rgba(190,168,120,.12)}
+  .hero .sub{color:#b3bcc7;font-size:12.5px;margin:8px 0 0;line-height:1.9}
+  .hero .sub b{color:#efe7d6}
+  .hero a{color:#c8a86a;text-decoration:none;border-bottom:1px dashed rgba(200,168,106,.5)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:16px;box-shadow:var(--shadow)}
+  .card h2{margin:0 0 12px;font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .note{font-size:11.5px;color:var(--sub);font-weight:400}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+  .metric{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:var(--shadow)}
+  .metric .lb{font-size:11.5px;color:var(--sub)}
+  .metric .val{font-size:22px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums}
+  .metric .hint{font-size:11px;color:var(--sub);margin-top:2px}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th{font-size:11.5px;color:var(--sub);font-weight:600;text-align:right;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{font-size:12.5px;text-align:right;padding:9px 6px;border-bottom:1px solid #f0f2f6;white-space:nowrap}
+  th.lft,td.lft{text-align:left}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:#f7f9fc}
+  tbody tr.sel{background:#fbf6ec}
+  .chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;color:#fff}
+  .tag{display:inline-block;padding:1px 7px;border-radius:6px;font-size:10.5px;background:#f0f2f6;color:var(--sub)}
+  .red{color:var(--red)} .green{color:var(--green)} .blue{color:var(--blue)}
+  .bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .bar button{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:999px;
+    padding:4px 12px;font-size:12px;cursor:pointer}
+  .bar button.on{background:#2f3d4b;color:#f7f3ea;border-color:#2f3d4b}
+  #chart{width:100%;height:380px;display:none}
+  .warn{background:#fff7ea;border:1px solid #f0dcb8;border-radius:10px;padding:10px 13px;font-size:12px;color:#7a5a2b;margin-top:10px}
+  .disc{font-size:11.5px;color:var(--sub);margin-top:18px;line-height:1.8}
+  @media(max-width:820px){.grid{grid-template-columns:repeat(2,1fr)}.scroll{overflow-x:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>A股概念板块超买超卖看板 <span class="badge">独立面板 · 腾讯聚源概念</span></h1>
+    <div class="sub" id="heroSub"></div>
+    <div class="sub" style="margin-top:4px">
+      与主看板（申万一级 31）/ 二级看板（申万二级 109）
+      <b>口径独立、数据隔离</b> · <a href="index.html">主看板</a> · <a href="sub.html">二级看板</a>
+    </div>
+  </div>
+  <div class="grid" id="metricGrid"></div>
+
+  <div class="card">
+    <h2>概念板块排名 <span class="note">红=超买/上涨，绿=超卖/下跌（A股约定）· 点击任意行查看历史曲线与 30 日推演</span></h2>
+    <div class="bar" id="groupBar"></div>
+    <div class="scroll">
+      <table>
+        <thead><tr>
+          <th class="lft">概念板块</th><th class="lft">主题</th><th>当前分</th><th>状态</th>
+          <th>5日Δ</th><th>20日涨跌</th><th>60日涨跌</th><th>250日涨跌</th><th>量比</th>
+          <th>30日推演中位</th><th>p_up</th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="warn" id="scopeNote"></div>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none">
+    <h2 id="detailTitle"></h2>
+    <div id="detailNote" class="note" style="margin-bottom:8px"></div>
+    <div id="chart"></div>
+  </div>
+
+  <div class="card">
+    <h2>口径与样本边界 <span class="note">诚实披露，避免把观测当信号</span></h2>
+    <div id="methodNote"></div>
+  </div>
+
+  <div class="disc">
+    <b>免责声明</b>：以上内容基于公开数据和量化分析，仅供参考，不构成投资建议。市场有风险，投资需谨慎。
+    概念板块成分随市场热点变动，不等同于申万行业分类；本面板不做样本外绩效或超额收益宣称。
+  </div>
+</div>
+<script src="concept_data.js"></script>
+<script>
+/* 概念板块独立看板前端逻辑（不依赖 app.js / sub_app.js） */
+(function () {
+  'use strict';
+  if (typeof DATA === 'undefined' || !DATA.concepts) {
+    document.getElementById('heroSub').textContent = '数据未加载：concept_data.js 缺失';
+    return;
+  }
+  var COLORS = { ob: '#b1493f', hot: '#d07868', mid: '#8b98a6', cold: '#6ba992', os: '#3c8168' };
+  var ST = { '超买': COLORS.ob, '偏热': COLORS.hot, '中性': COLORS.mid, '偏冷': COLORS.cold, '超卖': COLORS.os };
+  var fmt = function (x, d) {
+    if (x === null || x === undefined || !isFinite(x)) return '-';
+    return Number(x).toFixed(d === undefined ? 1 : d);
+  };
+  var sgn = function (x, suffix) {
+    if (x === null || x === undefined || !isFinite(x)) return '<span class="note">-</span>';
+    var cls = x > 0 ? 'red' : (x < 0 ? 'green' : '');
+    return '<span class="' + cls + '">' + (x > 0 ? '+' : '') + fmt(x) + (suffix || '') + '</span>';
+  };
+  var esc = function (s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  };
+
+  var asof = DATA.asof || '-';
+  var list = DATA.concepts || [];
+  var mkt = DATA.market || {};
+  var groups = [];
+  list.forEach(function (x) { if (groups.indexOf(x.group) < 0) groups.push(x.group); });
+  var curGroup = '全部';
+  var selCode = null;
+  var seriesLoaded = false;
+  var echartsLoaded = false;
+
+  document.getElementById('heroSub').innerHTML =
+    '数据截至 <b>' + esc(asof) + '</b> · <b>' + list.length + '</b> 个概念板块 · ' +
+    '共同窗口 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) + '（' + (DATA.n_dates || '-') + ' 交易日）· ' +
+    '不复权日线，与申万主/二级看板同口径';
+
+  function renderMetrics() {
+    var cold = list.filter(function (x) { return x.state === '偏冷' || x.state === '超卖'; }).length;
+    var hot = list.filter(function (x) { return x.state === '偏热' || x.state === '超买'; }).length;
+    var ob = list.filter(function (x) { return x.state === '超买'; }).length;
+    var os = list.filter(function (x) { return x.state === '超卖'; }).length;
+    var robot = list.filter(function (x) { return x.group === '机器人'; })[0] || list[0];
+    var fcEnd = robot && robot.forecast && robot.forecast.median ?
+      robot.forecast.median[robot.forecast.median.length - 1] : null;
+    var items = [
+      ['概念等权分', fmt(mkt.cur_score), '状态 ' + (mkt.state || '-') + ' · 超买线 ' + fmt(mkt.ob_line) + ' / 超卖线 ' + fmt(mkt.os_line)],
+      ['偏冷 / 偏热', cold + ' / ' + hot, '共 ' + list.length + ' 个概念（超买 ' + ob + ' · 超卖 ' + os + '）'],
+      [robot ? robot.name : '机器人概念', robot ? fmt(robot.cur_score) : '-',
+        (robot ? robot.state : '-') + ' · 5日Δ ' + fmt(robot && robot.chg5)],
+      ['机器人 30日推演中位', fmt(fcEnd), '当前 ' + fmt(robot && robot.cur_score) + ' · p_up ' + fmt(robot && robot.forecast && robot.forecast.p_up, 3)]
+    ];
+    document.getElementById('metricGrid').innerHTML = items.map(function (it) {
+      return '<div class="metric"><div class="lb">' + esc(it[0]) + '</div>' +
+        '<div class="val">' + esc(it[1]) + '</div><div class="hint">' + esc(it[2]) + '</div></div>';
+    }).join('');
+  }
+
+  function renderGroupBar() {
+    var all = ['全部'].concat(groups);
+    document.getElementById('groupBar').innerHTML = all.map(function (g) {
+      return '<button type="button" class="' + (g === curGroup ? 'on' : '') +
+        '" data-g="' + esc(g) + '">' + esc(g) + '</button>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#groupBar button'), function (b) {
+      b.onclick = function () { curGroup = b.getAttribute('data-g'); renderGroupBar(); renderTable(); };
+    });
+  }
+
+  function renderTable() {
+    var rows = curGroup === '全部' ? list : list.filter(function (x) { return x.group === curGroup; });
+    rows = rows.slice().sort(function (a, b) { return (b.cur_score || 0) - (a.cur_score || 0); });
+    document.getElementById('tbody').innerHTML = rows.map(function (x) {
+      var f = x.forecast || {};
+      var med = f.median && f.median.length ? f.median[f.median.length - 1] : null;
+      return '<tr data-code="' + esc(x.code) + '" class="' + (x.code === selCode ? 'sel' : '') + '">' +
+        '<td class="lft"><b>' + esc(x.name) + '</b> <span class="note">' + esc(x.code) + '</span></td>' +
+        '<td class="lft"><span class="tag">' + esc(x.group) + '</span></td>' +
+        '<td><b>' + fmt(x.cur_score) + '</b></td>' +
+        '<td><span class="chip" style="background:' + (ST[x.state] || COLORS.mid) + '">' + esc(x.state) + '</span></td>' +
+        '<td>' + sgn(x.chg5) + '</td>' +
+        '<td>' + sgn(x.ret20, '%') + '</td>' +
+        '<td>' + sgn(x.ret60, '%') + '</td>' +
+        '<td>' + sgn(x.ret250, '%') + '</td>' +
+        '<td>' + fmt(x.vol_ratio, 2) + ' <span class="note">' + esc(x.vol_state) + '</span></td>' +
+        '<td class="blue">' + fmt(med) + '</td>' +
+        '<td>' + fmt(f.p_up, 3) + '</td>' +
+        '</tr>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#tbody tr'), function (tr) {
+      tr.onclick = function () { showDetail(tr.getAttribute('data-code')); };
+    });
+  }
+
+  function loadScript(src, cb) {
+    var s = document.createElement('script');
+    s.src = src; s.onload = cb;
+    s.onerror = function () { document.getElementById('detailNote').textContent = '加载失败: ' + src; };
+    document.head.appendChild(s);
+  }
+  function ensureEcharts(cb) {
+    if (echartsLoaded && typeof echarts !== 'undefined') return cb();
+    loadScript('echarts.min.js', function () { echartsLoaded = true; cb(); });
+  }
+  function ensureSeries(cb) {
+    if (seriesLoaded && typeof CONCEPT_SERIES !== 'undefined') return cb();
+    // 版本一致性：防止 Pages CDN 把 data.js 与 series.js 缓存到不同交易日
+    loadScript('concept_series.js', function () {
+      if (typeof CONCEPT_SERIES_ASOF !== 'undefined' && CONCEPT_SERIES_ASOF !== DATA.asof) {
+        document.getElementById('detailNote').textContent =
+          '数据版本不一致（榜单 ' + DATA.asof + ' / 曲线 ' + CONCEPT_SERIES_ASOF + '），请强制刷新页面';
+        return;
+      }
+      seriesLoaded = true; cb();
+    });
+  }
+
+  function showDetail(code) {
+    selCode = code;
+    renderTable();
+    var x = list.filter(function (v) { return v.code === code; })[0];
+    if (!x) return;
+    document.getElementById('detailCard').style.display = '';
+    document.getElementById('detailTitle').innerHTML =
+      esc(x.name) + ' <span class="note">' + esc(x.code) + ' · ' + esc(x.group) + '</span>';
+    document.getElementById('detailNote').innerHTML =
+      '当前 ' + fmt(x.cur_score) + ' 分（' + esc(x.state) + '）· 动态阈值：超买 ' + fmt(x.ob_line) +
+      ' / 偏热 ' + fmt(x.hot_line) + ' / 偏冷 ' + fmt(x.cold_line) + ' / 超卖 ' + fmt(x.os_line) +
+      ' · 30日推演 p_up ' + fmt(x.forecast && x.forecast.p_up, 3) +
+      ' · <b>区间未做历史宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据</b>';
+    ensureSeries(function () { ensureEcharts(function () { drawChart(x); }); });
+  }
+
+  function drawChart(x) {
+    var s = (typeof CONCEPT_SERIES !== 'undefined' && CONCEPT_SERIES[x.code]) || {};
+    var dates = (DATA.benchmark && DATA.benchmark.dates) || [];
+    var f = x.forecast || {};
+    var future = f.future_dates || [];
+    var box = document.getElementById('chart');
+    box.style.display = 'block';
+    if (!window.__conceptChart) window.__conceptChart = echarts.init(box);
+    var series = [
+      { name: '超买超卖分', type: 'line', data: s.score || [], showSymbol: false, lineStyle: { width: 1.8, color: '#41617e' } },
+      { name: '动态超买线', type: 'line', data: s.ob_series || [], showSymbol: false, lineStyle: { width: 1, color: '#b1493f', type: 'dashed' } },
+      { name: '动态超卖线', type: 'line', data: s.os_series || [], showSymbol: false, lineStyle: { width: 1, color: '#3c8168', type: 'dashed' } }
+    ];
+    if (f.median && f.median.length) {
+      var pad = new Array(Math.max(0, dates.length - 1)).concat([x.cur_score]);
+      series.push({ name: '30日推演中位', type: 'line',
+        data: pad.concat(f.median), showSymbol: false,
+        lineStyle: { width: 1.6, color: '#a98b5d', type: 'dotted' } });
+    }
+    window.__conceptChart.setOption({
+      tooltip: { trigger: 'axis' },
+      legend: { data: series.map(function (v) { return v.name; }), bottom: 0 },
+      grid: { left: 44, right: 16, top: 24, bottom: 52 },
+      xAxis: { type: 'category', data: dates.concat(future), boundaryGap: false },
+      yAxis: { type: 'value', min: 0, max: 100 },
+      series: series
+    }, true);
+    window.__conceptChart.resize();
+  }
+
+  document.getElementById('scopeNote').innerHTML =
+    '<b>样本边界</b>：本面板使用腾讯聚源概念板块（<b>pt02</b>），与申万行业（pt01）是两套独立分类，' +
+    '成分股随热点调样、历史可比性弱于行业指数。且首版未做区间宽度校准，' +
+    '<b>不做样本外绩效或超额收益宣称</b>；30 日推演只提供方向与离散度参考。';
+
+  var excl = (DATA.excluded_topics || []).map(function (t) {
+    return esc(t.name) + '(' + t.bars + '日)';
+  }).join('、');
+  document.getElementById('methodNote').innerHTML =
+    '<p style="margin:0 0 8px"><b>评分口径</b>：' + esc((DATA.method || {}).score) +
+    '；' + esc((DATA.method || {}).threshold) + '。</p>' +
+    '<p style="margin:0 0 8px"><b>推演口径</b>：' + esc((DATA.method || {}).forecast) + '。</p>' +
+    '<p style="margin:0 0 8px"><b>入选门槛</b>：20 个板块全部 1300 交易日、同起止 ' +
+    esc(DATA.first_date) + ' ~ ' + esc(asof) + '、不复权（day）；共同日历逐日对齐。</p>' +
+    '<p style="margin:0"><b>门槛外热门主题</b>（历史不足 1280 日或起点偏离，未纳入统一窗口）：' +
+    (excl || '无') + '。若强行纳入会截短全部板块的 PIT 缓冲与类比池，故如实披露。</p>';
+
+  renderMetrics();
+  renderGroupBar();
+  renderTable();
+})();
+
+</script>
+</body>
+</html>

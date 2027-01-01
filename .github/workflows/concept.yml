@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+# 概念板块看板独立工作流（2027-01-01 建立）
+#
+# 【零污染纪律】
+#   · 与 daily.yml 完全分离：不进入 daily.yml 的 SRC_FILES / 提交清单 / freshness gate
+#   · 只读 concept_* 文件与 data/concept_klines.json；只写 concept.html /
+#     concept_data.js / concept_series.js / data/concept_klines.json / data/concept_obos.json
+#   · 不触碰 index.html / sub.html / data.js / series.js / data/industry_* / data/sub_*
+#
+# 【调度】沿用 daily.yml 的"高频 cron 兜底"教训（GitHub schedule 延迟 9~10h 且漂移）：
+#   每 30 分钟一跑，未到收盘或数据已最新时在 Freshness gate 几秒内跳过。
+
+name: Concept Board Daily Update
+
+on:
+  push:
+    paths:
+      - 'concept_*'
+      - '.github/workflows/concept.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: "10 * * * *"
+    - cron: "40 * * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: concept-board-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  concept:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: python3 -m pip install --quiet numpy
+
+      - name: Freshness gate (concept, 盘后保护)
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, sys
+          now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+          mins = now.hour * 60 + now.minute
+          if mins < 960:
+              print("::notice::Concept gate: 北京时间 %02d:%02d < 16:00，跳过（未落定K线保护）" % (now.hour, now.minute))
+              sys.exit(0)
+          p = "data/concept_klines.json"
+          if os.path.exists(p):
+              asof = json.load(open(p, encoding="utf-8")).get("asof")
+              if asof == now.strftime("%Y-%m-%d"):
+                  print("::notice::Concept gate: 数据已含今日收盘 %s，跳过" % asof)
+                  sys.exit(0)
+          print("Concept gate: 继续执行取数与构建")
+          PY
+
+      - name: Fetch concept klines
+        run: python3 fetch_concept_data.py
+
+      - name: Compute concept OBOS & forecast
+        run: python3 compute_concept.py
+
+      - name: Build concept assets
+        run: python3 build_concept_html.py
+
+      - name: Concept gate (data / calculation / zero-pollution)
+        run: python3 test_concept_gate.py
+
+      - name: Concept render gate
+        run: node test_concept_render.js
+
+      - name: Commit & push concept assets
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # 显式清单（禁 git add -A），仅概念看板自身产物
+          git add concept.html concept_data.js concept_series.js data/concept_klines.json data/concept_obos.json
+          if git diff --cached --quiet; then
+            echo "no concept changes"
+          else
+            git commit -m "chore: concept board refresh [skip ci]"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push origin main && break
+              sleep 5
+            done
+          fi
