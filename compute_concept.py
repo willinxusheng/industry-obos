@@ -8,17 +8,19 @@
     不调用任何现有写盘函数，不修改 industry_obos.json / sub_obos.json / benchmark.json
   · 不复刻全量 walk-forward 回测与 OOS 审计（本面板定位为实时观测，不做绩效宣称）
 
-【双轨口径（2027-01-01 扩展）】
-  · 核心轨 20 个 1300 日共同日历概念：与前述口径完全一致，输出到 concepts
-  · 扩展轨 19 个热门细分主题（半导体设备/材料/存储、机器人执行器/人形机器人等）：
-    各自历史独立日历，按日期对齐核心 PIT 权重路径（严格无未来泄漏），
-    扩张窗口分位阈值与 AnalogLib 类比池各自独立，输出到 ext_concepts
+【全量双轨口径（2027-01-01 定版）】
+  · 母集：腾讯概念榜单 board_type=gn 全量 811 个 = 730 主题 + 81 属性/风格标签
+  · 核心轨 CONCEPTS 324 个：1300 日共同日历(2021-08-20~2026-12-31)，PIT_MIN_N=500 同口径
+  · 扩展轨 EXT_CONCEPTS 368 个：265~1298 日各自独立日历，按日期对齐核心 PIT 权重路径，
+    PIT 分位缓冲自适应 35%(30~500 日)，输出到 ext_concepts；38 个 <265 日新生概念仅披露
+  · 覆盖率 692/730 = 94.8%；全量宇宙快照见 concept_universe.json
 
 【口径与主/二级看板一致】
   · 不复权日线；RSI(14) / 价格位置 / 偏离度 -> PIT walk-forward IC 权重 -> OBOS 分(0~100)
   · 动态超买/超卖线 = 扩张窗口分位(只用 t 及之前，PIT_MIN_N=500)
-  · 30 日类比推演 = AnalogLib + base_combo（严格无未来泄漏：候选片段未来窗早于查询时点）
-  · 基准 = 核心 20 个概念板块等权归一化曲线（不依赖 benchmark.json，跨面板零耦合）
+  · 30 日类比推演 = 跨概念 AnalogLib + base_combo（核心轨 324 行共同库、扩展轨 368 行末日右对齐库；
+    同概念近邻最小间隔 FC_SEP=20、每概念最多 FC_MPI=4；严格无未来泄漏：候选片段未来窗早于查询时点）
+  · 基准 = 核心轨 324 个概念板块收盘归一化等权曲线（不依赖 benchmark.json，跨面板零耦合）
 """
 import bisect
 import json
@@ -322,8 +324,9 @@ def main():
         "method": {
             "score": "与申万主/二级看板同口径：RSI(14)/价格位置/偏离度 -> PIT walk-forward IC 权重",
             "threshold": "扩张窗口分位(PIT_MIN_N=%d)，仅用 t 及之前" % PIT_MIN_N,
-            "forecast": "AnalogLib + base_combo（同概念近邻最小间隔 20 交易日，未来窗口严格早于查询时点）",
+            "forecast": "跨概念 AnalogLib + base_combo（候选片段来自核心轨 324 / 扩展轨 368 全部概念，同一概念近邻最小间隔 20 交易日、最多 4 个；仅取 end+30<=查询日 的已完结片段，未来窗口严格早于查询时点）",
             "calibration": "概念面板未做历史区间宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据",
+            "ext_min_bars": EXT_MIN_BARS,
             "tracks": "腾讯概念全量 811 个，剔除 %d 个属性/风格标签、%d 个 <%d 日新生概念后纳入 %d 个主题（覆盖率 %.1f%%）；核心轨 %d 个 1300 日共同日历（PIT 缓冲 %d 日），扩展轨 %d 个历史 %d~%d 日独立日历，PIT 缓冲按各自历史 35%%（%d~500 日）自适应；扩展轨横向可比性弱于核心轨" %
                       (len(STYLE_LABELS), len(EXCLUDED_TOPICS), EXT_MIN_BARS,
                        len(out_inds) + len(out_ext),

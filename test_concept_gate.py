@@ -5,14 +5,15 @@
   A 全量覆盖契约：以 concept_universe.json(腾讯全量 811) 为母集，730 个主题中
      历史 >=265 日的 692 个必须全部纳入（覆盖率 94.8%），无遗漏、无重复、无申万交集；
      81 个属性/风格标签与 38 个 <265 日新生主题如实披露
-  B 取数契约：fq_key=day、核心 1300 日共同起点、扩展 >=100 日、日期升序、
-     有限值、末日全一致、无未来日
+  B 取数契约：fq_key=day、核心 1300 日共同起点、扩展 >=265 日、日期升序、
+     有限值、末日全一致、无未来日、OHLC 逻辑、孤立尖刺诊断披露
   C 计算契约：同 asof、score/阈值/状态自洽、30 步长推演、PIT 预热、质量 PASS、
-     track/bars 与历史一致
+     track/bars 与历史一致、method.forecast 与跨概念类比库实现一致
   D 产物契约：concept_data.js / concept_series_XX.js asof 一致且含全部代码，
-     HTML 无残留占位符，无 R16 类写死覆盖率文案，30 日预测图契约齐全，无绩效宣称
+     HTML 无残留占位符，无 R16 类写死覆盖率文案与旧门槛残留，30 日预测图契约齐全，无绩效宣称
   E 零污染：concept_* 不出现在 daily.yml 的 git add 清单里
   F 反向控制：人为破坏 3 处关键契约必须判红（防恒绿摆设）
+  G PIT 实证：截断历史独立重算分数与阈值，与全样本产物逐点比对（<=0.051 舍入容差）
 
 用法：python3 test_concept_gate.py   （退出码 0=PASS, 1=FAIL）
 """
@@ -121,6 +122,24 @@ def run_checks(strict=True):
                 if not isinstance(x, (int, float)) or not math.isfinite(x):
                     fail("B: %s 非有限数值" % c)
                     break
+            if len(r) >= 5:
+                o_, cl_, hi_, lo_ = float(r[1]), float(r[2]), float(r[3]), float(r[4])
+                if hi_ + 1e-6 < max(o_, cl_) or lo_ - 1e-6 > min(o_, cl_) or min(o_, cl_, hi_, lo_) <= 0:
+                    fail("B: %s %s OHLC 逻辑冲突" % (c, r[0]))
+                    break
+    # 源数据孤立尖刺诊断：只告警披露，不擅自改写腾讯原始 K 线（保持真实样本）
+    spikes = []
+    for c in all_codes:
+        rows = (cmap.get(c) or {}).get("rows") or []
+        prev = None
+        for r in rows:
+            cl = float(r[2])
+            if prev is not None and abs(cl / prev - 1) > 0.25:
+                spikes.append((cmap[c]["name"], c, r[0], round((cl / prev - 1) * 100, 1)))
+            prev = cl
+    if spikes:
+        print("::warning::[源数据诊断] 检出 %d 处单日跳变>25%%（不改写源K线，仅如实披露）: %s"
+              % (len(spikes), spikes[:6]))
 
     # ── C 计算契约 ────────────────────────────────────────────────────────
     calc = json.loads(read("data/concept_obos.json"))
@@ -128,6 +147,11 @@ def run_checks(strict=True):
         fail("C: 计算 asof %s != 取数 asof %s" % (calc.get("asof"), dates0[-1]))
     if calc.get("quality", {}).get("status") != "PASS":
         fail("C: 质量门禁非 PASS")
+    meth = calc.get("method") or {}
+    if "跨概念" not in (meth.get("forecast") or ""):
+        fail("C: method.forecast 未如实披露跨概念类比库实现")
+    if meth.get("ext_min_bars") != EXT_MIN_BARS:
+        fail("C: method.ext_min_bars 与清单门槛不一致")
     clist = (calc.get("concepts") or []) + (calc.get("ext_concepts") or [])
     if len(calc.get("concepts") or []) != EXPECT_N:
         fail("C: 核心计算数 %d != %d" % (len(calc.get("concepts") or []), EXPECT_N))
@@ -197,6 +221,8 @@ def run_checks(strict=True):
         fail("D: concept.html 缺数据或逻辑注入")
     if "样本外滚动实测覆盖约 50%" in app or "样本外滚动实测覆盖约50%" in app:
         fail("D: 前端回归 R16 写死覆盖率文案")
+    if "100~1298" in app or "<550 日" in app:
+        fail("D: 前端残留旧门槛文案（应为 %d~1298 / <500 日）" % EXT_MIN_BARS)
     if 'id="fcNote"' not in html or "30 日未来走势推演" not in app:
         fail("D: 缺 30 日未来走势推演解读")
     if "dataZoom" not in app or "markArea" not in app or "stack: 'fc'" not in app:
@@ -246,12 +272,66 @@ def reverse_control():
     return ok
 
 
+def pit_invariant_check():
+    """G: 截断历史独立重算，实证分数与 PIT 阈值不依赖未来数据（防前视回归）。
+
+    截断到倒数第 242 个交易日（>30 日预测窗 + PIT 缓冲），仅用 <=T 的 K 线重算
+    walk-forward 权重、score 与扩张分位阈值，与全样本产物逐点比对；
+    差异只允许四舍五入 0.1 精度带来的 <=0.051。
+    """
+    import numpy as np
+    from obos_core import make_score_pit, sub_indicators, walkforward_weights
+    from compute_concept import pit_lines
+    raw = json.loads(read("data/concept_klines.json"))["concepts"]
+    calc = json.loads(read("data/concept_obos.json"))
+    codes = [c for c, _, _ in CONCEPTS]
+    dates = [r[0] for r in raw[codes[0]]["rows"]]
+    nt = len(dates) - 242
+    if nt < 700:
+        return ["G: 历史长度不足以做 PIT 截断实证"]
+    ind, closes = [], []
+    for c in codes:
+        cl = [float(r[2]) for r in raw[c]["rows"][:nt]]
+        closes.append(cl)
+        rs, pos, bias = sub_indicators(cl)
+        ind.append({"rs": rs, "pos": pos, "bias": bias})
+    segs = walkforward_weights(ind, closes, nt)
+    bad = []
+    pub = {x["code"]: x for x in calc["concepts"]}
+    max_diff = 0.0
+    for i in range(0, len(codes), 8):  # 抽 ~41 个代表概念，控制 CI 耗时
+        c = codes[i]
+        s = make_score_pit(ind[i]["rs"], ind[i]["pos"], ind[i]["bias"], segs, nt, smooth=True)
+        ob_s, os_s, *_ = pit_lines(s)
+        x = pub[c]
+        for key, new in (("score", s), ("ob_series", ob_s), ("os_series", os_s)):
+            old = (x.get(key) or [])[:nt]
+            if len(old) != nt:
+                bad.append("G: %s %s 长度异常" % (c, key))
+                continue
+            d = max(abs((a if a is not None else -1.0) - (b if b is not None else -1.0))
+                    for a, b in zip(new, old))
+            max_diff = max(max_diff, d)
+            if d > 0.051:
+                bad.append("G: %s %s 截断重算偏差 %.3f > 0.051（疑似未来泄漏）" % (c, key, d))
+                break
+        if bad:
+            break
+    if not bad:
+        print("PIT 截断实证: 抽样 %d 概念 x %d 日（至 %s），最大差 %.4f <= 0.051 ✅"
+              % (len(range(0, len(codes), 8)), nt, dates[nt - 1], max_diff))
+    return bad
+
+
 def main():
     print("=" * 72)
     print("概念板块看板独立门禁（全量核心 %d + 扩展 %d = %d / 730 主题）"
           % (EXPECT_N, EXPECT_EXT_N, EXPECT_N + EXPECT_EXT_N))
     print("=" * 72)
     bad = run_checks()
+    for m in bad:
+        print("FAIL:", m)
+    bad += pit_invariant_check()
     for m in bad:
         print("FAIL:", m)
     n_ok = reverse_control()
@@ -262,7 +342,7 @@ def main():
     if bad:
         print("RESULT: FAIL (%d 项)" % len(bad))
         return 1
-    print("RESULT: PASS —— 全量覆盖/取数/计算/分片产物/零污染全自洽")
+    print("RESULT: PASS —— 全量覆盖/取数/计算/分片产物/PIT实证/零污染全自洽")
     return 0
 
 
