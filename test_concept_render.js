@@ -47,15 +47,22 @@ try {
 }
 
 const data = sb.DATA;
-check(!!data && Array.isArray(data.concepts), 'DATA.concepts 缺失');
-if (data && data.concepts) {
+check(!!data && Array.isArray(data.concepts) && Array.isArray(data.ext_concepts),
+      'DATA.concepts / ext_concepts 缺失');
+const allConcepts = (data.concepts || []).concat(data.ext_concepts || []);
+if (allConcepts.length) {
   const body = els.tbody ? els.tbody.innerHTML : '';
   const rows = (body.match(/<tr /g) || []).length;
-  check(rows === data.concepts.length, '表格行数 ' + rows + ' != 概念数 ' + data.concepts.length);
+  check(rows === allConcepts.length, '表格行数 ' + rows + ' != 概念数 ' + allConcepts.length);
   check(body.includes('机器人概念'), '表格缺机器人概念');
+  for (const must of ['半导体设备概念', '半导体材料概念', '存储器', '机器人执行器概念', '人形机器人', '减速器']) {
+    check(body.includes(must), '表格缺主题 ' + must);
+  }
+  check(body.includes('扩展 '), '表格缺扩展轨历史长度标签');
   check((els.metricGrid.innerHTML.match(/class="metric"/g) || []).length === 4, '摘要卡数异常');
   check(els.scopeNote.innerHTML.includes('未做区间宽度校准'), '缺未校准边界披露');
-  check(els.methodNote.innerHTML.includes('人形机器人'), '缺门槛外主题披露');
+  check(els.methodNote.innerHTML.includes('智元机器人'), '缺门槛外主题披露');
+  check(els.scopeNote.innerHTML.includes('双轨口径'), '缺双轨样本边界披露');
   check(html.includes('id="fcNote"'), '详情卡缺推演解读容器 fcNote');
   check(appSrc.includes('dataZoom') && appSrc.includes('markArea'), '预测图缺缩放/推演区间标注');
   check(appSrc.includes("stack: 'fc'") && appSrc.includes('推演中位') && appSrc.includes('概念指数'),
@@ -69,7 +76,7 @@ if (data && data.concepts) {
   } else {
     trs[0].onclick();
     const code = trs[0].getAttribute();
-    const x = data.concepts.find(v => v.code === code);
+    const x = allConcepts.find(v => v.code === code);
     const fcEnd = x && x.forecast && x.forecast.median && x.forecast.median[x.forecast.median.length - 1];
     const dir = (typeof fcEnd === 'number' && typeof x.cur_score === 'number')
       ? (fcEnd > x.cur_score + 3 ? '升温' : fcEnd < x.cur_score - 3 ? '降温' : '震荡') : '-';
@@ -118,7 +125,10 @@ check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位�
     vm.runInContext(m[1], cSb);
     const trs = cDoc.querySelectorAll('#tbody tr');
     check(trs.length > 0, '预测图校验：表格无可点击行');
-    if (trs.length) trs[0].onclick();
+    const target = allConcepts.find(v => v.track === 'ext' && v.name === '半导体设备概念') || allConcepts[0];
+    const tr = trs.find(t => t.getAttribute() === target.code);
+    check(!!tr, '预测图校验：找不到目标行 ' + target.name);
+    if (tr) tr.onclick();
     let guard = 0;
     while (queue.length && guard++ < 10) {
       const s = queue.shift();
@@ -130,9 +140,8 @@ check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位�
   }
   check(!!option, '预测图未产出 ECharts option');
   if (!option) return;
-  const code = cDoc.querySelectorAll('#tbody tr')[0].getAttribute();
-  const x = data.concepts.find(v => v.code === code);
-  const n = data.benchmark.dates.length, H = data.horizon;
+  const x = allConcepts.find(v => v.track === 'ext' && v.name === '半导体设备概念') || allConcepts[0];
+  const n = x.bars, H = data.horizon;
   const byName = {}; option.series.forEach(s => byName[s.name] = s);
   check(option.series.length === 8, '预测图 series 数异常: ' + option.series.length);
   check(option.xAxis.data.length === n + H, '预测图时间轴长度异常');
@@ -159,4 +168,6 @@ if (bad.length) {
   bad.forEach(x => console.log('  - ' + x));
   process.exit(1);
 }
-console.log('CONCEPT RENDER GATE PASSED: ' + data.concepts.length + ' 行 / 机器人概念在列 / 边界披露完整 / 无写死覆盖率');
+console.log('CONCEPT RENDER GATE PASSED: ' + allConcepts.length + ' 行(核心 ' +
+            data.concepts.length + '+扩展 ' + (data.ext_concepts || []).length +
+            ') / 机器人概念在列 / 预测图实跑通过 / 边界披露完整');

@@ -22,7 +22,8 @@ def main():
         raise SystemExit("概念数不符，拒绝构建")
 
     series = {}
-    for x in data["concepts"]:
+    all_items = (data.get("concepts") or []) + (data.get("ext_concepts") or [])
+    for x in all_items:
         code = x.get("code")
         if not code:
             raise AssertionError("概念缺 code")

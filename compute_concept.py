@@ -8,11 +8,17 @@
     不调用任何现有写盘函数，不修改 industry_obos.json / sub_obos.json / benchmark.json
   · 不复刻全量 walk-forward 回测与 OOS 审计（本面板定位为实时观测，不做绩效宣称）
 
+【双轨口径（2027-01-01 扩展）】
+  · 核心轨 20 个 1300 日共同日历概念：与前述口径完全一致，输出到 concepts
+  · 扩展轨 19 个热门细分主题（半导体设备/材料/存储、机器人执行器/人形机器人等）：
+    各自历史独立日历，按日期对齐核心 PIT 权重路径（严格无未来泄漏），
+    扩张窗口分位阈值与 AnalogLib 类比池各自独立，输出到 ext_concepts
+
 【口径与主/二级看板一致】
   · 不复权日线；RSI(14) / 价格位置 / 偏离度 -> PIT walk-forward IC 权重 -> OBOS 分(0~100)
   · 动态超买/超卖线 = 扩张窗口分位(只用 t 及之前，PIT_MIN_N=500)
   · 30 日类比推演 = AnalogLib + base_combo（严格无未来泄漏：候选片段未来窗早于查询时点）
-  · 基准 = 20 个概念板块等权归一化曲线（不依赖 benchmark.json，跨面板零耦合）
+  · 基准 = 核心 20 个概念板块等权归一化曲线（不依赖 benchmark.json，跨面板零耦合）
 """
 import json
 import math
@@ -21,12 +27,13 @@ import time
 
 import numpy as np
 
-from concept_list import CONCEPTS, EXPECT_N, EXCLUDED_TOPICS
+from concept_list import (CONCEPTS, EXPECT_EXT_N, EXPECT_N, EXCLUDED_TOPICS,
+                          EXT_CONCEPTS, EXT_MIN_BARS)
 from fetch_common import atomic_write_json
 from obos_core import (COLD_Q, HORIZON, HOT_Q, OB_Q, OS_Q, PIT_MIN_N,
                        AnalogLib, base_combo, expanding_quantile, ma,
-                       make_score_pit, pct_rank_series, sub_indicators,
-                       walkforward_weights)
+                       make_score_pit, pct_rank_series, pit_weight_path,
+                       sub_indicators, walkforward_weights)
 from trading_calendar import future_trade_dates
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -50,11 +57,11 @@ def state_of(cs, ob_line, os_line, hot_line, cold_line):
     return "中性"
 
 
-def pit_lines(score):
-    ob_s = expanding_quantile(score, OB_Q)
-    os_s = expanding_quantile(score, OS_Q)
-    hot_s = expanding_quantile(score, HOT_Q)
-    cold_s = expanding_quantile(score, COLD_Q)
+def pit_lines(score, min_n=PIT_MIN_N):
+    ob_s = expanding_quantile(score, OB_Q, min_n)
+    os_s = expanding_quantile(score, OS_Q, min_n)
+    hot_s = expanding_quantile(score, HOT_Q, min_n)
+    cold_s = expanding_quantile(score, COLD_Q, min_n)
     ob_line, os_line = ob_s[-1], os_s[-1]
     hot_line, cold_line = hot_s[-1], cold_s[-1]
     svals = [x for x in score if x is not None]
@@ -98,13 +105,14 @@ def main():
     if raw.get("fq_key") != "day":
         raise SystemExit("概念数据复权口径不是 day: %s" % raw.get("fq_key"))
     concepts = raw.get("concepts") or {}
-    if len(concepts) != EXPECT_N:
-        raise SystemExit("概念数异常: %d != %d" % (len(concepts), EXPECT_N))
+    if len(concepts) != EXPECT_N + EXPECT_EXT_N:
+        raise SystemExit("概念数异常: %d != %d" % (len(concepts), EXPECT_N + EXPECT_EXT_N))
     code_list = [c for c, _, _ in CONCEPTS]
-    missing = [c for c in code_list if c not in concepts]
+    ext_list = [c for c, _, _ in EXT_CONCEPTS]
+    missing = [c for c in code_list + ext_list if c not in concepts]
     if missing:
         raise SystemExit("清单缺板块: %s" % missing)
-    # 共同日历：所有板块日期序列必须逐日一致（PIT 阈值与类比库对齐前提）
+    # 共同日历：核心 20 日期序列必须逐日一致（PIT 阈值与类比库对齐前提）
     ref_dates = [r[0] for r in concepts[code_list[0]]["rows"]]
     for c in code_list:
         if [r[0] for r in concepts[c]["rows"]] != ref_dates:
@@ -113,6 +121,15 @@ def main():
     if n_t < PIT_MIN_N + HORIZON + 100:
         raise SystemExit("历史长度不足: %d" % n_t)
     asof = ref_dates[-1]
+    # 扩展轨独立日历：各自升序、不复权、末日与核心一致、长度 >=EXT_MIN_BARS
+    for c in ext_list:
+        meta = concepts[c]
+        if meta.get("fq_key") != "day":
+            raise SystemExit("扩展概念 %s 复权键非 day" % c)
+        ds = [r[0] for r in meta["rows"]]
+        if ds != sorted(ds) or ds[-1] != asof or len(ds) < EXT_MIN_BARS:
+            raise SystemExit("扩展概念 %s 日期/长度异常: %d %s~%s" % (c, len(ds), ds[0], ds[-1]))
+    date_to_idx = {d: i for i, d in enumerate(ref_dates)}
 
     closes_all, vols_all, ind_meta = [], [], []
     for c in code_list:
@@ -167,6 +184,7 @@ def main():
         rel = [closes_all[k][t] / eq[t] for t in range(n_t)]
         out_inds.append({
             "code": c, "name": meta["name"], "group": meta["group"],
+            "track": "core", "bars": n_t, "first_date": ref_dates[0],
             "score": [r1(x) for x in score],
             "ob_series": [r1(x) for x in ob_s], "os_series": [r1(x) for x in os_s],
             "close": [r1(x) for x in closes_all[k]],
@@ -181,6 +199,85 @@ def main():
             "forecast": fdict,
         })
 
+    # ── 扩展轨：各自历史独立算分，权重路径按日期对齐核心 PIT 权重（严格无未来泄漏） ──
+    ew, es = pit_weight_path(segs, n_t)
+    ext_cache = []
+    for c in ext_list:
+        meta = concepts[c]
+        rows = meta["rows"]
+        ext_dates = [r[0] for r in rows]
+        ni = len(ext_dates)
+        close = [float(r[2]) for r in rows]
+        vol = [float(r[5]) for r in rows]
+        rs, pos, bias = sub_indicators(close)
+        score_e = [None] * ni
+        for t in range(ni):
+            if None in (rs[t], pos[t], bias[t]):
+                continue
+            te = date_to_idx[ext_dates[t]]
+            w, sg = ew[te], es[te]
+            va = 50.0 + sg["rsi"] * (rs[t] - 50.0)
+            vb = 50.0 + sg["pos"] * (pos[t] - 50.0)
+            vc = 50.0 + sg["bias"] * (bias[t] - 50.0)
+            score_e[t] = round(w["rsi"] * va + w["pos"] * vb + w["bias"] * vc, 2)
+        # 扩展轨历史较短，PIT 缓冲按自身长度自适应（35%，下限 120、上限核心 500）
+        ext_pit_min = min(PIT_MIN_N, max(120, int(ni * 0.35)))
+        ob_s, os_s, ob_line, os_line, hot_line, cold_line = pit_lines(score_e, ext_pit_min)
+        eq_at = [eq[date_to_idx[d]] for d in ext_dates]
+        rel = [close[t] / eq_at[t] for t in range(ni)]
+        vr, vst = vol_ratio_state(vol)
+        ext_cache.append({
+            "meta": meta, "c": c, "ni": ni, "ext_dates": ext_dates, "close": close,
+            "vol": vol, "score_e": score_e, "ob_s": ob_s, "os_s": os_s,
+            "ob_line": ob_line, "os_line": os_line, "hot_line": hot_line, "cold_line": cold_line,
+            "pit_min": ext_pit_min, "vr": vr, "vst": vst,
+            "rs_pct": pct_rank_series(rel),
+        })
+
+    # 扩展轨统一按末日右对齐构造跨概念类比库（与核心轨同 mpi=4 契约，避免单板块近邻上限）
+    max_len = max(e["ni"] for e in ext_cache)
+    S_ext = np.array([[np.nan] * (max_len - e["ni"]) + e["score_e"] for e in ext_cache], dtype=float)
+    lib_ext = AnalogLib(S_ext, horizon=HORIZON)
+    t_ext = max_len - 1
+    out_ext = []
+    for ki, e in enumerate(ext_cache):
+        score_e, cs = e["score_e"], e["score_e"][-1]
+        state = state_of(cs, e["ob_line"], e["os_line"], e["hot_line"], e["cold_line"])
+        cb = base_combo(S_ext, lib_ext, ki, t_ext)
+        if cb is None:
+            fdict = {"median": None, "p25": None, "p75": None, "p_up": None,
+                     "pool": 0, "n_used": 0, "future_dates": future_trade_dates(asof, HORIZON)}
+        else:
+            med0, q25_0, q75_0, pup0 = cb
+            r0 = lib_ext.forecast(ki, t_ext)
+            fdict = {"median": [r1(x) for x in med0],
+                     "p25": [r1(x) for x in q25_0],
+                     "p75": [r1(x) for x in q75_0],
+                     "p_up": round(float(pup0), 3) if pup0 is not None else None,
+                     "pool": (r0 or {}).get("pool", 0),
+                     "n_used": (r0 or {}).get("n_used", 0),
+                     "future_dates": future_trade_dates(asof, HORIZON)}
+        out_ext.append({
+            "code": e["c"], "name": e["meta"]["name"], "group": e["meta"]["group"],
+            "track": "ext", "bars": e["ni"], "first_date": e["ext_dates"][0],
+            "pit_min": e["pit_min"],
+            "score": [r1(x) for x in score_e],
+            "ob_series": [r1(x) for x in e["ob_s"]], "os_series": [r1(x) for x in e["os_s"]],
+            "close": [r1(x) for x in e["close"]],
+            "rs_pct": [r1(x) for x in e["rs_pct"]],
+            "ob_line": r1(e["ob_line"]), "os_line": r1(e["os_line"]),
+            "hot_line": r1(e["hot_line"]), "cold_line": r1(e["cold_line"]),
+            "cur_score": r1(cs), "state": state,
+            "chg5": r1(cs - score_e[-6]) if (e["ni"] > 5 and score_e[-6] is not None and cs is not None) else None,
+            "ret20": ret(e["close"], 20), "ret60": ret(e["close"], 60),
+            "ret250": ret(e["close"], 250),
+            "vol_ratio": e["vr"], "vol_state": e["vst"],
+            "forecast": fdict,
+        })
+    ext_warm = [sum(1 for x in e["ob_s"] if x is not None) for e in ext_cache]
+    print("[3.5/4] ext computed: %d (pit warm %d~%d, lib M=%d) (%.1fs)"
+          % (len(out_ext), min(ext_warm), max(ext_warm), lib_ext.M, time.time() - t0), flush=True)
+
     # PIT 自检：score 前段预热必须与主看板同口径（PIT_MIN_N 起才有有效阈值线）
     warm = sum(1 for x in out_inds[0]["ob_series"] if x is not None)
     payload = {
@@ -188,6 +285,8 @@ def main():
         "horizon": HORIZON,
         "n_concepts": len(out_inds),
         "expect_n": EXPECT_N,
+        "n_ext": len(out_ext),
+        "expect_ext_n": EXPECT_EXT_N,
         "first_date": ref_dates[0],
         "n_dates": n_t,
         "price_basis": raw.get("price_basis"),
@@ -199,16 +298,23 @@ def main():
                    "cur_score": r1(eq_score[t_last]),
                    "state": state_of(eq_score[t_last], m_ob, m_os, m_hot, m_cold)},
         "concepts": out_inds,
+        "ext_concepts": out_ext,
         "excluded_topics": [{"code": c, "name": n, "bars": b} for c, n, b in EXCLUDED_TOPICS],
         "quality": {"status": "PASS", "n_concepts": len(out_inds),
+                    "n_ext": len(out_ext), "ext_min_bars": EXT_MIN_BARS,
                     "n_dates": n_t, "first_date": ref_dates[0], "asof": asof,
-                    "pit_warm_bars": warm, "fq_key": "day",
+                    "pit_warm_bars": warm, "pit_warm_bars_ext_min": min(ext_warm) if ext_warm else None,
+                    "fq_key": "day",
                     "calendar_aligned": True, "no_future_leak": True},
         "method": {
             "score": "与申万主/二级看板同口径：RSI(14)/价格位置/偏离度 -> PIT walk-forward IC 权重",
             "threshold": "扩张窗口分位(PIT_MIN_N=%d)，仅用 t 及之前" % PIT_MIN_N,
             "forecast": "AnalogLib + base_combo（同行业近邻最小间隔 20 交易日，未来窗口严格早于查询时点）",
             "calibration": "概念面板首版未做历史区间宽度校准，P25-P75 仅作类比池离散度参考，不作交易依据",
+            "tracks": "核心轨 20 个 1300 日共同日历（PIT 分位缓冲 %d 日）；扩展轨 %d 个历史 %d~%d 日独立日历，按日期对齐核心 PIT 权重路径，阈值分位缓冲按各自历史 35%%（120~500 日）自适应、类比各自独立；扩展轨横向可比性弱于核心轨" %
+                      (PIT_MIN_N, len(out_ext),
+                       min(x["bars"] for x in out_ext) if out_ext else 0,
+                       max(x["bars"] for x in out_ext) if out_ext else 0),
             "scope": "实时观测面板，不做样本外绩效或超额收益宣称",
         },
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

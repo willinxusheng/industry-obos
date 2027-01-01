@@ -22,7 +22,9 @@
   };
 
   var asof = DATA.asof || '-';
-  var list = DATA.concepts || [];
+  var coreList = DATA.concepts || [];
+  var extList = DATA.ext_concepts || [];
+  var list = coreList.concat(extList);
   var mkt = DATA.market || {};
   var groups = [];
   list.forEach(function (x) { if (groups.indexOf(x.group) < 0) groups.push(x.group); });
@@ -32,9 +34,9 @@
   var echartsLoaded = false;
 
   document.getElementById('heroSub').innerHTML =
-    '数据截至 <b>' + esc(asof) + '</b> · <b>' + list.length + '</b> 个概念板块 · ' +
-    '共同窗口 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) + '（' + (DATA.n_dates || '-') + ' 交易日）· ' +
-    '不复权日线，与申万主/二级看板同口径';
+    '数据截至 <b>' + esc(asof) + '</b> · <b>' + list.length + '</b> 个概念板块（核心 ' + coreList.length +
+    ' · 扩展 ' + extList.length + '）· 核心窗口 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) +
+    '（' + (DATA.n_dates || '-') + ' 交易日）· 不复权日线，与申万主/二级看板同口径';
 
   function renderMetrics() {
     var cold = list.filter(function (x) { return x.state === '偏冷' || x.state === '超卖'; }).length;
@@ -77,6 +79,8 @@
       return '<tr data-code="' + esc(x.code) + '" class="' + (x.code === selCode ? 'sel' : '') + '">' +
         '<td class="lft"><b>' + esc(x.name) + '</b> <span class="note">' + esc(x.code) + '</span></td>' +
         '<td class="lft"><span class="tag">' + esc(x.group) + '</span></td>' +
+        '<td><span class="tag" title="' + (x.track === 'ext' ? '扩展轨：独立历史与 PIT 阈值' : '核心轨：1300 日共同日历') +
+          '">' + (x.track === 'ext' ? '扩展 ' : '核心 ') + (x.bars || '-') + '日</span></td>' +
         '<td><b>' + fmt(x.cur_score) + '</b></td>' +
         '<td><span class="chip" style="background:' + (ST[x.state] || COLORS.mid) + '">' + esc(x.state) + '</span></td>' +
         '<td>' + sgn(x.chg5) + '</td>' +
@@ -154,6 +158,8 @@
     document.getElementById('detailTitle').innerHTML =
       esc(x.name) + ' <span class="note">' + esc(x.code) + ' · ' + esc(x.group) + '</span>';
     document.getElementById('detailNote').innerHTML =
+      (x.track === 'ext' ? '<b>扩展轨</b>（独立历史 ' + (x.bars || '-') + ' 日，PIT 分位缓冲 ' + (x.pit_min || '-') + ' 日） · '
+                         : '<b>核心轨</b>（1300 日共同日历，PIT 缓冲 500 日） · ') +
       '当前 ' + fmt(x.cur_score) + ' 分（' + esc(x.state) + '）· 动态阈值：超买 ' + fmt(x.ob_line) +
       ' / 偏热 ' + fmt(x.hot_line) + ' / 偏冷 ' + fmt(x.cold_line) + ' / 超卖 ' + fmt(x.os_line) +
       ' · 30日推演 p_up ' + fmt(x.forecast && x.forecast.p_up, 3) +
@@ -166,15 +172,16 @@
     var s = (typeof CONCEPT_SERIES !== 'undefined' && CONCEPT_SERIES[x.code]) || {};
     var f = x.forecast || {};
     var future = f.future_dates || [];
-    var labels = DATES.concat(future);
-    var n = DATES.length;
+    var score = s.score || x.score || [];
+    // 核心轨=1300 日共同日历；扩展轨=各自历史，末日相同，故取核心日历尾部 n 日
+    var n = score.length || DATES.length;
+    var labels = DATES.slice(Math.max(0, DATES.length - n)).concat(future);
     var box = document.getElementById('chart');
     box.style.display = 'block';
     if (!window.__conceptChart) window.__conceptChart = echarts.init(box);
     var chart = window.__conceptChart;
 
     // 历史曲线 + 未来 30 日空位（与推演中位在同一时间轴上衔接）
-    var score = s.score || x.score || [];
     var hist = score.slice();
     for (var i = 0; i < HORIZON; i++) hist.push(null);
 
@@ -295,7 +302,10 @@
 
   document.getElementById('scopeNote').innerHTML =
     '<b>样本边界</b>：本面板使用腾讯聚源概念板块（<b>pt02</b>），与申万行业（pt01）是两套独立分类，' +
-    '成分股随热点调样、历史可比性弱于行业指数。且首版未做区间宽度校准，' +
+    '成分股随热点调样、历史可比性弱于行业指数。<b>双轨口径</b>：核心轨 ' + coreList.length +
+    ' 个共用 1300 日日历；扩展轨 ' + extList.length +
+    ' 个（半导体设备/材料/存储、机器人执行器/人形机器人等）起点不一，按各自历史独立计算同口径分数与推演，' +
+    '仅作横向参考、可比性弱于核心轨。首版未做区间宽度校准，' +
     '<b>不做样本外绩效或超额收益宣称</b>；30 日推演只提供方向与离散度参考。';
 
   var excl = (DATA.excluded_topics || []).map(function (t) {
@@ -305,10 +315,13 @@
     '<p style="margin:0 0 8px"><b>评分口径</b>：' + esc((DATA.method || {}).score) +
     '；' + esc((DATA.method || {}).threshold) + '。</p>' +
     '<p style="margin:0 0 8px"><b>推演口径</b>：' + esc((DATA.method || {}).forecast) + '。</p>' +
-    '<p style="margin:0 0 8px"><b>入选门槛</b>：20 个板块全部 1300 交易日、同起止 ' +
-    esc(DATA.first_date) + ' ~ ' + esc(asof) + '、不复权（day）；共同日历逐日对齐。</p>' +
-    '<p style="margin:0"><b>门槛外热门主题</b>（历史不足 1280 日或起点偏离，未纳入统一窗口）：' +
-    (excl || '无') + '。若强行纳入会截短全部板块的 PIT 缓冲与类比池，故如实披露。</p>';
+    '<p style="margin:0 0 8px"><b>入选门槛</b>：核心轨 ' + coreList.length + ' 个板块全部 ' +
+    (DATA.n_dates || 1300) + ' 交易日、同起止 ' + esc(DATA.first_date) + ' ~ ' + esc(asof) +
+    '、不复权（day），共同日历逐日对齐；扩展轨 ' + extList.length +
+    ' 个板块各自历史 >=550 日、末日同为 ' + esc(asof) +
+    '，按日期对齐核心 PIT 权重路径，阈值分位与类比池各自独立（' + esc((DATA.method || {}).tracks || '') + '）。</p>' +
+    '<p style="margin:0"><b>门槛外热门主题</b>（历史不足 550 日，500 日 PIT 缓冲不足，未纳入）：' +
+    (excl || '无') + '。若强行纳入会使阈值分位失真，故如实披露。</p>';
 
   renderMetrics();
   renderGroupBar();

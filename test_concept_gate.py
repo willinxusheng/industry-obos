@@ -2,11 +2,14 @@
 """概念板块看板独立门禁（与 daily.yml 的 13 道门禁完全分离）。
 
 覆盖范围：
-  A 清单契约：20 个 pt02 概念，无重复，与申万 pt01 清单零交集
-  B 取数契约：fq_key=day、20/20、共同起止、>=1280 日、日期升序、有限值、无未来日
-  C 计算契约：同 asof、score/阈值/状态自洽、30 步长推演、PIT 预热、质量 PASS
-  D 产物契约：concept_data.js / concept_series.js asof 一致，HTML 无残留占位符，
-     无 R16 类写死覆盖率文案，无绩效宣称
+  A 清单契约：核心 20 + 扩展 19 个 pt02 概念，无重复，与申万 pt01 清单零交集，
+     覆盖半导体设备/材料/存储与机器人细分主题
+  B 取数契约：fq_key=day、核心共同起点且 >=1280 日、扩展 >=550 日、日期升序、
+     有限值、末日全一致、无未来日
+  C 计算契约：同 asof、score/阈值/状态自洽、30 步长推演、PIT 预热、质量 PASS、
+     track/bars 与历史一致
+  D 产物契约：concept_data.js / concept_series.js asof 一致且含全部代码，HTML 无残留占位符，
+     无 R16 类写死覆盖率文案，30 日预测图契约齐全，无绩效宣称
   E 零污染：concept_* 不出现在 daily.yml 的 git add 清单里
   F 反向控制：人为破坏 3 处关键契约必须判红（防恒绿摆设）
 
@@ -21,7 +24,8 @@ import sys
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
-from concept_list import CONCEPTS, EXPECT_N, EXCLUDED_TOPICS  # noqa: E402
+from concept_list import (CONCEPTS, EXPECT_EXT_N, EXPECT_N,
+                          EXCLUDED_TOPICS, EXT_CONCEPTS, EXT_MIN_BARS)  # noqa: E402
 
 
 def read(path):
@@ -42,15 +46,25 @@ def run_checks(strict=True):
     active_concepts = concept_list.CONCEPTS
     codes = [c for c, _, _ in active_concepts]
     if len(codes) != EXPECT_N or len(set(codes)) != EXPECT_N:
-        fail("A: 清单条数/唯一性异常: %d" % len(codes))
+        fail("A: 核心清单条数/唯一性异常: %d" % len(codes))
     if not all(c.startswith("pt02") for c in codes):
-        fail("A: 清单含非 pt02 代码")
+        fail("A: 核心清单含非 pt02 代码")
     if not any("机器人" in n for _, n, _ in active_concepts):
-        fail("A: 清单缺机器人主题")
+        fail("A: 核心清单缺机器人主题")
+    ext_codes = [c for c, _, _ in EXT_CONCEPTS]
+    all_codes = codes + ext_codes
+    if len(ext_codes) != EXPECT_EXT_N or len(set(all_codes)) != len(all_codes):
+        fail("A: 扩展清单条数/与核心重复异常")
+    if not all(c.startswith("pt02") for c in ext_codes):
+        fail("A: 扩展清单含非 pt02 代码")
+    all_names = [n for _, n, _ in CONCEPTS + EXT_CONCEPTS]
+    for must in ("半导体设备", "半导体材料", "存储器", "机器人执行器", "人形机器人", "减速器"):
+        if not any(must in n for n in all_names):
+            fail("A: 清单缺用户点名主题 %s" % must)
     # 与申万清单零交集（静态解析，不 import fetch_data 避免额外依赖）
     sw1 = read("fetch_data.py")
     sw2 = read("fetch_sub_data.py")
-    for c, n, _ in active_concepts:
+    for c, n, _ in CONCEPTS + EXT_CONCEPTS:
         sw = c.replace("pt02", "")
         if ('"%s"' % sw) in sw1 or ('"%s"' % sw) in sw2:
             fail("A: 概念 %s(%s) 与申万清单代码冲突" % (c, n))
@@ -60,21 +74,25 @@ def run_checks(strict=True):
     cmap = raw.get("concepts") or {}
     if raw.get("fq_key") != "day":
         fail("B: fq_key != day: %s" % raw.get("fq_key"))
-    if len(cmap) != EXPECT_N:
-        fail("B: 取数概念数 %d != %d" % (len(cmap), EXPECT_N))
     dates0 = [r[0] for r in cmap.get(codes[0], {}).get("rows", [])]
     if len(dates0) < 1280:
-        fail("B: 共同日历过短: %d" % len(dates0))
+        fail("B: 核心共同日历过短: %d" % len(dates0))
     if dates0 != sorted(dates0):
-        fail("B: 日期非升序")
-    for c in codes:
+        fail("B: 核心日期非升序")
+    for c in all_codes:
         v = cmap.get(c)
         if not v:
             fail("B: 缺板块 %s" % c)
             continue
         rows = v.get("rows") or []
-        if [r[0] for r in rows] != dates0:
-            fail("B: %s 日期序列与共识日历不齐" % c)
+        ds = [r[0] for r in rows]
+        min_bars = 1280 if c in codes else EXT_MIN_BARS
+        if len(ds) < min_bars:
+            fail("B: %s 历史过短 %d < %d" % (c, len(ds), min_bars))
+        if ds != sorted(ds) or ds[-1] != dates0[-1]:
+            fail("B: %s 日期非升序或末日不齐" % c)
+        if c in codes and ds != dates0:
+            fail("B: %s 核心日期序列与共识日历不齐" % c)
         if v.get("fq_key") != "day":
             fail("B: %s 复权键非 day" % c)
         for r in rows:
@@ -89,14 +107,22 @@ def run_checks(strict=True):
         fail("C: 计算 asof %s != 取数 asof %s" % (calc.get("asof"), dates0[-1]))
     if calc.get("quality", {}).get("status") != "PASS":
         fail("C: 质量门禁非 PASS")
-    clist = calc.get("concepts") or []
-    if len(clist) != EXPECT_N:
-        fail("C: 计算概念数 %d != %d" % (len(clist), EXPECT_N))
-    n_t = len(dates0)
+    clist = (calc.get("concepts") or []) + (calc.get("ext_concepts") or [])
+    if len(calc.get("concepts") or []) != EXPECT_N:
+        fail("C: 核心计算数 %d != %d" % (len(calc.get("concepts") or []), EXPECT_N))
+    if len(calc.get("ext_concepts") or []) != EXPECT_EXT_N:
+        fail("C: 扩展计算数 %d != %d" % (len(calc.get("ext_concepts") or []), EXPECT_EXT_N))
     for x in clist:
         c = x.get("code")
-        if len(x.get("score") or []) != n_t:
+        n_bars = len((cmap.get(c) or {}).get("rows") or [])
+        if len(x.get("score") or []) != n_bars:
             fail("C: %s score 长度异常" % c)
+        expect_track = "core" if c in codes else "ext"
+        if x.get("track") != expect_track or x.get("bars") != n_bars:
+            fail("C: %s track/bars 与历史不符" % c)
+        warm = sum(1 for v in (x.get("ob_series") or []) if v is not None)
+        if warm < 120:
+            fail("C: %s PIT 有效分位过短: %d" % (c, warm))
         ob, hot, cold, os_ = (x.get(k) for k in ("ob_line", "hot_line", "cold_line", "os_line"))
         if None in (ob, hot, cold, os_) or not (os_ <= cold <= hot <= ob):
             fail("C: %s 阈值倒挂 %s" % (c, (os_, cold, hot, ob)))
@@ -125,6 +151,9 @@ def run_checks(strict=True):
         fail("D: concept_data.js asof 未对齐")
     if "var CONCEPT_ASOF = %s" % json.dumps(dates0[-1]) not in sjs:
         fail("D: concept_series.js 版本标记与数据不同步")
+    for c in all_codes:
+        if '"%s":' % c not in sjs:
+            fail("D: concept_series.js 缺 %s 时序" % c)
     if "__DATA__" in html or "__APPJS__" in html:
         fail("D: concept.html 残留模板占位符")
     if "concept_data.js" not in html or "concept_app" not in html and "var COLORS" not in html:
@@ -135,6 +164,8 @@ def run_checks(strict=True):
         fail("D: 缺 30 日未来走势推演解读")
     if "dataZoom" not in app or "markArea" not in app or "stack: 'fc'" not in app:
         fail("D: 预测图缺缩放/P25-P75 区间带/推演标注")
+    if "ext_concepts" not in app or "轨/历史" not in html:
+        fail("D: 前端缺双轨清单与历史长度披露")
     if "超额收益" in app and "不做样本外绩效或超额收益宣称" not in app and "不做样本外绩效" not in html:
         fail("D: 前端存在无披露的绩效宣称")
     if len(EXCLUDED_TOPICS) < 1:
@@ -163,15 +194,15 @@ def reverse_control():
     try:
         # C1: 清单混入申万代码
         concept_list.CONCEPTS = orig + [("pt01801890", "机械设备", "测试")]
-        if any(m.startswith("A: 清单含非 pt02") for m in run_checks()):
+        if any(m.startswith("A: 核心清单含非 pt02") for m in run_checks()):
             ok += 1
         # C2: 破坏唯一性
         concept_list.CONCEPTS = orig + [orig[0]]
-        if any(m.startswith("A: 清单条数/唯一性异常") for m in run_checks()):
+        if any(m.startswith("A: 核心清单条数/唯一性异常") for m in run_checks()):
             ok += 1
         # C3: 缺机器人主题
         concept_list.CONCEPTS = [x for x in orig if "机器人" not in x[1]]
-        if any(m.startswith("A: 清单缺机器人主题") for m in run_checks()):
+        if any(m.startswith("A: 核心清单缺机器人主题") for m in run_checks()):
             ok += 1
     finally:
         concept_list.CONCEPTS = orig
@@ -180,7 +211,7 @@ def reverse_control():
 
 def main():
     print("=" * 72)
-    print("概念板块看板独立门禁")
+    print("概念板块看板独立门禁（核心 %d + 扩展 %d）" % (EXPECT_N, EXPECT_EXT_N))
     print("=" * 72)
     bad = run_checks()
     for m in bad:
@@ -193,7 +224,7 @@ def main():
     if bad:
         print("RESULT: FAIL (%d 项)" % len(bad))
         return 1
-    print("RESULT: PASS —— 清单/取数/计算/产物/零污染全自洽")
+    print("RESULT: PASS —— 双轨清单/取数/计算/产物/零污染全自洽")
     return 0
 
 

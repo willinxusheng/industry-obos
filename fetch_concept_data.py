@@ -17,7 +17,8 @@ import ssl
 import time
 import urllib.request
 
-from concept_list import CONCEPTS, EXPECT_N
+from concept_list import (ALL_CONCEPTS, CONCEPTS, EXPECT_EXT_N, EXPECT_N,
+                          EXT_CONCEPTS, EXT_MIN_BARS)
 from fetch_common import MIN_BARS, atomic_write_json, drop_unsettled_tail, is_rows_finite
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -68,14 +69,18 @@ def main():
     fails = []
     src_cnt = {}
     start_consensus = {}
-    for i, (code, name, group) in enumerate(CONCEPTS, 1):
+    core_codes = set(c for c, _, _ in CONCEPTS)
+    n_all = len(ALL_CONCEPTS)
+    for i, (code, name, group) in enumerate(ALL_CONCEPTS, 1):
+        is_core = code in core_codes
+        min_bars = MIN_BARS if is_core else EXT_MIN_BARS
         got = None
         errs = []
         for sname, host, path in SOURCES:
             try:
                 rows, fq = fetch_rows(code, host, path)
-                if len(rows) < MIN_BARS:
-                    errs.append("%s:rows=%d" % (sname, len(rows)))
+                if len(rows) < min_bars:
+                    errs.append("%s:rows=%d<%d" % (sname, len(rows), min_bars))
                     continue
                 ds = [r[0] for r in rows]
                 if ds != sorted(ds):
@@ -90,30 +95,36 @@ def main():
                 errs.append("%s:%s" % (sname, str(e)[:70]))
         if got is None:
             fails.append((code, name, "; ".join(errs)))
-            print("[FAIL] %d/%d %s %s -> %s" % (i, EXPECT_N, code, name, "; ".join(errs)), flush=True)
+            print("[FAIL] %d/%d %s %s -> %s" % (i, n_all, code, name, "; ".join(errs)), flush=True)
             continue
         rows, fq, sname = got
         src_cnt[sname] = src_cnt.get(sname, 0) + 1
-        start_consensus[rows[0][0]] = start_consensus.get(rows[0][0], 0) + 1
+        if is_core:
+            start_consensus[rows[0][0]] = start_consensus.get(rows[0][0], 0) + 1
         out[code] = {
             "name": name,
             "group": group,
+            "track": "core" if is_core else "ext",
             "sw": code,            # 仅作兼容字段，值不是申万代码，前端按 code/tag 区分
             "fq_key": fq,
             "src": sname,
             "rows": rows,
         }
-        print("[OK] %d/%d %s %s src=%s rows=%d %s~%s"
-              % (i, EXPECT_N, code, name, sname, len(rows), rows[0][0], rows[-1][0]), flush=True)
+        print("[OK] %d/%d [%s] %s %s src=%s rows=%d %s~%s"
+              % (i, n_all, "core" if is_core else "ext ", code, name,
+                 sname, len(rows), rows[0][0], rows[-1][0]), flush=True)
 
     if fails:
-        print("CONCEPT FETCH FAILED: %d/%d, %s" % (len(fails), EXPECT_N, fails[:5]), flush=True)
-    if len(out) < EXPECT_N - 2:
-        raise SystemExit("FAILED: only %d/%d concepts fetched -> abort (avoid partial deploy)"
-                         % (len(out), EXPECT_N))
-    # 共同起点契约：所有板块首日必须一致（窗口对齐，防 PIT 扩张分位错位）
+        print("CONCEPT FETCH FAILED: %d/%d, %s" % (len(fails), n_all, fails[:5]), flush=True)
+    got_core = sum(1 for c in core_codes if c in out)
+    got_ext = len(out) - got_core
+    if got_core < EXPECT_N - 2 or got_ext < EXPECT_EXT_N - 3:
+        raise SystemExit("FAILED: core %d/%d ext %d/%d -> abort (avoid partial deploy)"
+                         % (got_core, EXPECT_N, got_ext, EXPECT_EXT_N))
+    # 核心轨共同起点契约：核心 20 首日必须一致（窗口对齐，防 PIT 扩张分位错位）；
+    # 扩展轨起点各不相同，只要求末日与核心一致（仅计算各自独立 PIT 分位）
     if len(start_consensus) != 1:
-        raise SystemExit("FAILED: inconsistent start dates %s -> abort" % start_consensus)
+        raise SystemExit("FAILED: inconsistent core start dates %s -> abort" % start_consensus)
     end_dates = set(v["rows"][-1][0] for v in out.values())
     if len(end_dates) != 1:
         raise SystemExit("FAILED: inconsistent end dates %s -> abort" % sorted(end_dates))
@@ -121,7 +132,12 @@ def main():
     payload = {
         "asof": asof,
         "expect_n": EXPECT_N,
+        "expect_ext_n": EXPECT_EXT_N,
         "fetched_n": len(out),
+        "fetched_core_n": got_core,
+        "fetched_ext_n": got_ext,
+        "core_codes": [c for c, _, _ in CONCEPTS],
+        "ext_codes": [c for c, _, _ in EXT_CONCEPTS],
         "fq_key": "day",
         "price_basis": "板块指数点位，未做复权（腾讯 newfqkline day 键，与申万主/二级看板同口径）",
         "source_family": "tencent_pt02_guju_concept",
@@ -132,8 +148,9 @@ def main():
     }
     path = os.path.join(BASE, "data", "concept_klines.json")
     atomic_write_json(path, payload)
-    print("WROTE %s asof=%s n=%d/%d first=%s size=%d"
-          % (path, asof, len(out), EXPECT_N, payload["first_date"], os.path.getsize(path)), flush=True)
+    print("WROTE %s asof=%s core=%d/%d ext=%d/%d first=%s size=%d"
+          % (path, asof, got_core, EXPECT_N, got_ext, EXPECT_EXT_N,
+             payload["first_date"], os.path.getsize(path)), flush=True)
 
 
 if __name__ == "__main__":
