@@ -11,6 +11,7 @@ import json
 import os
 
 from concept_list import SHARD_SIZE
+from concept_watch import build_watch
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SERIES_KEYS = ('score', 'ob_series', 'os_series', 'close', 'rs_pct')
@@ -46,6 +47,8 @@ def main():
     data["CONCEPT_SHARD_MAP"] = shard_map
     data["CONCEPT_SHARD_COUNT"] = n_shards
     data["CONCEPT_SHARD_SIZE"] = SHARD_SIZE
+    # 每日关注清单：CI 收盘后重算并写入历史；本地构建可用 WATCH_PERSIST=0 只读试跑
+    data["daily_watch"] = build_watch(data, BASE, persist=(os.environ.get("WATCH_PERSIST", "1") != "0"))
 
     data_js = json.dumps(data, ensure_ascii=False).replace("</script>", "<\\/script>")
     assert "NaN" not in data_js and "Infinity" not in data_js, "non-finite in concept_data.js"

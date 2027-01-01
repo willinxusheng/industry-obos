@@ -4,7 +4,8 @@
 # 【零污染纪律】
 #   · 与 daily.yml 完全分离：不进入 daily.yml 的 SRC_FILES / 提交清单 / freshness gate
 #   · 只读 concept_* 文件与 data/concept_klines.json；只写 concept.html /
-#     concept_data.js / concept_series_XX.js / data/concept_klines.json / data/concept_obos.json
+#     concept_data.js / concept_series_XX.js / data/concept_klines.json /
+#     data/concept_obos.json / data/concept_watch_history.jsonl
 #   · 不触碰 index.html / sub.html / data.js / series.js / data/industry_* / data/sub_*
 #
 # 【调度】沿用 daily.yml 的"高频 cron 兜底"教训（GitHub schedule 延迟 9~10h 且漂移）：
@@ -83,7 +84,7 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # 显式清单（禁 git add -A），仅概念看板自身产物
-          git add concept.html concept_data.js concept_series_*.js data/concept_klines.json data/concept_obos.json
+          git add concept.html concept_data.js concept_series_*.js data/concept_klines.json data/concept_obos.json data/concept_watch_history.jsonl
           if git diff --cached --quiet; then
             echo "no concept changes"
           else

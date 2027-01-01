@@ -14,6 +14,7 @@
   E 零污染：concept_* 不出现在 daily.yml 的 git add 清单里
   F 反向控制：人为破坏 3 处关键契约必须判红（防恒绿摆设）
   G PIT 实证：截断历史独立重算分数与阈值，与全样本产物逐点比对（<=0.051 舍入容差）
+  H 每日关注清单：规则化白名单/硬门禁/三档唯一性/理由与失效条件/回测边界披露/反回退
 
 用法：python3 test_concept_gate.py   （退出码 0=PASS, 1=FAIL）
 """
@@ -236,6 +237,17 @@ def run_checks(strict=True):
     if len(EXCLUDED_TOPICS) < 1:
         fail("D: 缺门槛外主题披露")
 
+    # ── H 每日关注清单契约 ────────────────────────────────────────────────
+    try:
+        w = json.loads(djs.split("var DATA = ", 1)[1].rstrip().rstrip(";"))["daily_watch"]
+    except Exception as e:
+        w = None
+        fail("H: concept_data.js 缺 daily_watch 或解析失败: %s" % e)
+    if w:
+        if w.get("asof") != dates0[-1]:
+            fail("H: daily_watch.asof 与数据不同步")
+    bad += watch_checks(w, calc, dates0[-1])
+
     # ── E 零污染 ──────────────────────────────────────────────────────────
     daily = read(".github/workflows/daily.yml")
     git_adds = [l.strip() for l in daily.splitlines() if l.strip().startswith("git add")]
@@ -249,8 +261,61 @@ def run_checks(strict=True):
     return bad
 
 
+def watch_checks(w, calc, asof=None):
+    """H 段：每日关注清单的数据/门禁/披露契约；返回失败列表。"""
+    bad = []
+    if not w:
+        return bad
+    if not w.get("rules_version") or not w.get("disclaimer") or "非收益预测" not in w.get("disclaimer", ""):
+        bad.append("H: 每日关注清单缺规则版本或边界声明")
+    wm = {x["code"]: x for x in calc["concepts"]}
+    wm.update({x["code"]: x for x in calc["ext_concepts"]})
+    seen = set()
+    for key in ("focus", "wait", "avoid"):
+        arr = w.get(key) or []
+        if not isinstance(arr, list) or len(arr) > 10:
+            bad.append("H: daily_watch.%s 结构异常" % key)
+        for x in arr:
+            c = x.get("code")
+            src = wm.get(c)
+            if not src:
+                bad.append("H: %s 含不存在概念 %s" % (key, c))
+                continue
+            if c in seen:
+                bad.append("H: 三档清单存在重复概念 %s" % c)
+            seen.add(c)
+            if abs((x.get("score") or 0) - (src.get("cur_score") or 0)) > 1e-6:
+                bad.append("H: %s %s 情绪分与榜单不一致" % (key, c))
+            if key == "focus":
+                if src.get("state") in ("偏热", "超买") or src.get("cur_score") > 60:
+                    bad.append("H: 分批关注含偏热概念 %s（追高违规）" % c)
+                if (src.get("bars") or 0) < 550 or not (-10 <= src.get("chg5", -99) <= 15):
+                    bad.append("H: 分批关注 %s 未过历史/企稳门禁" % c)
+                if not (src.get("ret60", 99) <= -3 and src.get("ret250", -99) >= -30):
+                    bad.append("H: 分批关注 %s 未过回撤/趋势门禁" % c)
+                if not x.get("reason") or not x.get("trigger") or not x.get("invalidate"):
+                    bad.append("H: 分批关注 %s 缺理由/口径/失效条件" % c)
+            if key == "avoid":
+                if not (src.get("state") in ("偏热", "超买") or src.get("cur_score", 0) >=
+                        (src.get("hot_line") or 71.2) or src.get("chg5", 0) >= 18):
+                    bad.append("H: 回避追高含未触发过热条件的概念 %s" % c)
+    if not (w.get("focus") or []):
+        bad.append("H: 分批关注清单为空（规则或数据异常）")
+    if not (w.get("family_summary") or []):
+        bad.append("H: 缺主题族温度汇总")
+    if "p=0.3593" not in (w.get("backtest_boundary") or ""):
+        bad.append("H: 缺回测不显著边界披露")
+    html = read("concept.html")
+    app = read("concept_app.js")
+    if 'id="watchCard"' not in html or 'id="watchBody"' not in html or "renderWatch" not in app:
+        bad.append("H: 前端缺每日关注清单卡片或渲染逻辑")
+    if "data/concept_watch_history.jsonl" not in read(".github/workflows/concept.yml"):
+        bad.append("H: concept.yml 未提交关注清单历史快照")
+    return bad
+
+
 def reverse_control():
-    """3 处人为破坏必须被 run_checks 抓红，否则本门禁是恒绿摆设。"""
+    """4 处人为破坏必须被 run_checks / watch_checks 抓红，否则本门禁是恒绿摆设。"""
     import concept_list
     orig = list(concept_list.CONCEPTS)
     ok = 0
@@ -269,6 +334,16 @@ def reverse_control():
             ok += 1
     finally:
         concept_list.CONCEPTS = orig
+    # C4: 人为把偏热概念塞进「分批关注」，H 段必须判红
+    djs = json.loads(read("concept_data.js").split("var DATA = ", 1)[1].rstrip().rstrip(";"))
+    w = djs.get("daily_watch") or {}
+    hot = next((x for x in (djs.get("concepts") or []) + (djs.get("ext_concepts") or [])
+                if x.get("state") == "偏热"), None)
+    if hot and w.get("focus"):
+        fake = json.loads(json.dumps(w))
+        fake["focus"] = [dict(fake["focus"][0], code=hot["code"], score=hot["cur_score"])]
+        if any(m.startswith("H: 分批关注含偏热概念") for m in watch_checks(fake, djs, djs.get("asof"))):
+            ok += 1
     return ok
 
 
@@ -335,10 +410,10 @@ def main():
     for m in bad:
         print("FAIL:", m)
     n_ok = reverse_control()
-    if n_ok != 3:
-        print("FAIL: 反向控制仅 %d/3 抓红（门禁可能假绿）" % n_ok)
+    if n_ok != 4:
+        print("FAIL: 反向控制仅 %d/4 抓红（门禁可能假绿）" % n_ok)
         return 1
-    print("反向控制: 3/3 人为破坏均被抓红 ✅")
+    print("反向控制: 4/4 人为破坏均被抓红 ✅")
     if bad:
         print("RESULT: FAIL (%d 项)" % len(bad))
         return 1

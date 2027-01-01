@@ -33,6 +33,7 @@
   var selCode = null;
   var loadedShards = {};
   var echartsLoaded = false;
+  var curWatchTab = 'focus';
 
   var uni = DATA.universe || { themes: 730, excluded_short: (DATA.excluded_topics || []).length, coverage_pct: 94.8 };
   var covTxt = list.length + '/' + uni.themes + '=' + uni.coverage_pct + '%';
@@ -60,6 +61,89 @@
       return '<div class="metric"><div class="lb">' + esc(it[0]) + '</div>' +
         '<div class="val">' + esc(it[1]) + '</div><div class="hint">' + esc(it[2]) + '</div></div>';
     }).join('');
+  }
+
+  /* 每日关注清单：政策/产业白名单 × 逆向位置与企稳规则（CI 每日收盘后重算） */
+  function renderWatch() {
+    var w = DATA.daily_watch;
+    var metaEl = document.getElementById('watchMeta');
+    var tabsEl = document.getElementById('watchTabs');
+    var bodyEl = document.getElementById('watchBody');
+    var warnEl = document.getElementById('watchWarn');
+    if (!w || !w.focus) {
+      if (metaEl) metaEl.textContent = '未生成（旧版数据）';
+      if (bodyEl) bodyEl.innerHTML = '<div class="note">当前数据未含每日关注清单，等待下一次 CI 收盘构建。</div>';
+      return;
+    }
+    if (metaEl) {
+      metaEl.innerHTML = 'asof <b>' + esc(w.asof || asof) + '</b> · 规则 ' + esc(w.rules_version || '-') +
+        ' · 白名单 ' + (w.whitelist_n || 0) + ' 个 · 收盘后每日自动重算' +
+        (w.baseline_day ? ' · <b>首日基线</b>' : ' · 已积累 ' + (w.history_days || 1) + ' 日快照');
+    }
+    var tabs = [
+      ['focus', '✅ 分批关注 ' + (w.focus || []).length],
+      ['wait', '👀 跟踪观察 ' + (w.wait || []).length],
+      ['avoid', '⛔ 回避追高 ' + (w.avoid || []).length],
+      ['family', '📊 主题族温度 ' + (w.family_summary || []).length]
+    ];
+    if (tabsEl) {
+      tabsEl.innerHTML = tabs.map(function (t) {
+        return '<button type="button" class="' + (curWatchTab === t[0] ? 'on' : '') +
+          '" onclick="if(window.__conceptWatchTab)window.__conceptWatchTab(\'' + t[0] + '\')">' +
+          esc(t[1]) + '</button>';
+      }).join('');
+    }
+    var rows = curWatchTab === 'family' ? (w.family_summary || []) : (w[curWatchTab] || []);
+    if (curWatchTab === 'family') {
+      if (bodyEl) {
+        bodyEl.innerHTML = '<div class="fam-grid">' + rows.map(function (f) {
+          var cls = f.temperature === '偏冷可关注' ? 'green' : (f.temperature === '偏热宜等待' ? 'red' : 'blue');
+          return '<div class="fam-box"><div class="fh"><span>' + esc(f.family) + '</span>' +
+            '<span class="' + cls + '">' + esc(f.temperature || '-') + '</span></div>' +
+            '<div class="watch-meta" style="margin-top:6px"><span>均分 <b>' + fmt(f.avg_score) + '</b></span>' +
+            '<span>最低 <b>' + fmt(f.min_score) + '</b></span><span>偏冷 <b>' + (f.cold_n || 0) + '/' + (f.n || 0) + '</b></span>' +
+            '<span>入选 <b>' + (f.focus_n || 0) + '</b></span></div>' +
+            '<div class="fa">' + esc(f.anchor || '') + '</div></div>';
+        }).join('') + '</div>';
+      }
+    } else if (curWatchTab === 'avoid') {
+      if (bodyEl) {
+        bodyEl.innerHTML = rows.map(function (x) {
+          return '<div class="watch-item" onclick="if(window.__conceptShowDetail)window.__conceptShowDetail(\'' +
+            esc(x.code) + '\')">' +
+            '<div class="watch-head"><b>' + esc(x.name) + '</b><span class="fam">' + esc(x.family) + '</span>' +
+            '<span class="code">' + esc(x.code) + '</span></div>' +
+            '<div class="watch-meta"><span>OBOS <b>' + fmt(x.score) + '</b>（' + esc(x.state) + '）</span>' +
+            '<span>5日 ' + sgn(x.chg5, '%') + '</span><span>60日 ' + sgn(x.ret60, '%') + '</span></div>' +
+            '<div class="watch-why">' + esc(x.reason || '') + '</div>' +
+            '<div class="watch-foot">' + esc(x.action || '') + '</div></div>';
+        }).join('') || '<div class="note">今日无回避标的。</div>';
+      }
+    } else {
+      if (bodyEl) {
+        bodyEl.innerHTML = rows.map(function (x) {
+          var flags = (x.new_in ? '<span class="flag">NEW</span>' : '') +
+            (x.core_anchor ? '<span class="flag">核心卡点</span>' : '') +
+            (x.streak > 1 ? '<span class="flag">连续' + x.streak + '日</span>' : '');
+          return '<div class="watch-item" onclick="if(window.__conceptShowDetail)window.__conceptShowDetail(\'' +
+            esc(x.code) + '\')">' +
+            '<div class="watch-head"><b>' + esc(x.name) + '</b><span class="fam">' + esc(x.family) + '</span>' +
+            flags + '<span class="code">' + esc(x.code) + '</span></div>' +
+            '<div class="watch-meta"><span>OBOS <b>' + fmt(x.score) + '</b>（' + esc(x.state) + '）</span>' +
+            '<span>5日 ' + sgn(x.chg5, '%') + '</span><span>20日 ' + sgn(x.ret20, '%') + '</span>' +
+            '<span>60日 ' + sgn(x.ret60, '%') + '</span><span>250日 ' + sgn(x.ret250, '%') + '</span>' +
+            '<span>量能 ' + esc(x.vol_state || '-') + '</span></div>' +
+            '<div class="watch-why">' + esc(x.reason || '') + '</div>' +
+            '<div class="watch-foot"><b>操作口径</b>：' + esc(x.trigger || '') +
+            '　｜　<b>失效条件</b>：' + esc(x.invalidate || '') + '　｜　点击查看曲线与推演</div></div>';
+        }).join('') || '<div class="note">今日无满足全部硬门禁的标的，保持空仓等待。</div>';
+      }
+    }
+    if (warnEl) {
+      warnEl.innerHTML = '<b>边界声明</b>：' + esc(w.disclaimer || '') +
+        '<br/>' + esc(w.backtest_boundary || '') +
+        ' 规则明细见 <b>concept_watch.py</b>；白名单随政策与产业验证人工维护，清单每日随收盘数据自动更新。';
+    }
   }
 
   function renderGroupBar() {
@@ -353,7 +437,12 @@
   if (sbox) {
     sbox.oninput = function () { curQuery = sbox.value || ''; renderTable(); };
   }
+  if (typeof window !== 'undefined') {
+    window.__conceptWatchTab = function (t) { curWatchTab = t; renderWatch(); };
+    window.__conceptShowDetail = showDetail;
+  }
   renderMetrics();
+  renderWatch();
   renderGroupBar();
   renderTable();
 })();

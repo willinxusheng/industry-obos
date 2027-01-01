@@ -65,6 +65,21 @@
   #fcNote{margin:8px 0 10px;padding:8px 12px;background:#f7f9fc;border:1px solid var(--line);border-radius:10px;font-size:12px;line-height:1.8;color:var(--ink2)}
   .warn{background:#fff7ea;border:1px solid #f0dcb8;border-radius:10px;padding:10px 13px;font-size:12px;color:#7a5a2b;margin-top:10px}
   .disc{font-size:11.5px;color:var(--sub);margin-top:18px;line-height:1.8}
+  #watchCard{border:1px solid #d9e2ec;background:linear-gradient(180deg,#fbfdff,#fff)}
+  .watch-item{border:1px solid var(--line);border-radius:12px;padding:11px 13px;margin-bottom:9px;cursor:pointer;transition:border-color .18s,background .18s}
+  .watch-item:hover{border-color:#b9c9dc;background:#f8fbff}
+  .watch-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+  .watch-head b{font-size:13.5px}
+  .watch-head .fam{font-size:10.5px;background:#eef3f9;color:#41617e;padding:1px 8px;border-radius:999px}
+  .watch-head .flag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:#fbf0dd;color:#9a6a1c}
+  .watch-head .code{font-size:11px;color:var(--sub)}
+  .watch-meta{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums}
+  .watch-why{font-size:11.5px;color:var(--ink2);margin-top:5px;line-height:1.65}
+  .watch-foot{font-size:11px;color:var(--sub);margin-top:4px}
+  .fam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px}
+  .fam-box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+  .fam-box .fh{display:flex;justify-content:space-between;align-items:center;gap:6px;font-weight:700;font-size:12.5px}
+  .fam-box .fa{font-size:11px;color:var(--sub);margin-top:4px}
   @media(max-width:820px){.grid{grid-template-columns:repeat(2,1fr)}.scroll{overflow-x:auto}
     .hero .vnav{margin-top:11px;gap:5px}.hero .vnav a{padding:5.5px 12px 6.5px;font-size:12px}.hero .vnav a small{display:none}}
 </style>
@@ -84,6 +99,13 @@
     </nav>
   </div>
   <div class="grid" id="metricGrid"></div>
+
+  <div class="card" id="watchCard">
+    <h2>每日关注清单 <span class="note" id="watchMeta"></span></h2>
+    <div class="bar" id="watchTabs"></div>
+    <div id="watchBody"></div>
+    <div class="warn" id="watchWarn"></div>
+  </div>
 
   <div class="card">
     <h2>概念板块排名 <span class="note">红=超买/上涨，绿=超卖/下跌（A股约定）· 点击任意行查看历史曲线与 30 日推演</span></h2>
@@ -160,6 +182,7 @@
   var selCode = null;
   var loadedShards = {};
   var echartsLoaded = false;
+  var curWatchTab = 'focus';
 
   var uni = DATA.universe || { themes: 730, excluded_short: (DATA.excluded_topics || []).length, coverage_pct: 94.8 };
   var covTxt = list.length + '/' + uni.themes + '=' + uni.coverage_pct + '%';
@@ -187,6 +210,89 @@
       return '<div class="metric"><div class="lb">' + esc(it[0]) + '</div>' +
         '<div class="val">' + esc(it[1]) + '</div><div class="hint">' + esc(it[2]) + '</div></div>';
     }).join('');
+  }
+
+  /* 每日关注清单：政策/产业白名单 × 逆向位置与企稳规则（CI 每日收盘后重算） */
+  function renderWatch() {
+    var w = DATA.daily_watch;
+    var metaEl = document.getElementById('watchMeta');
+    var tabsEl = document.getElementById('watchTabs');
+    var bodyEl = document.getElementById('watchBody');
+    var warnEl = document.getElementById('watchWarn');
+    if (!w || !w.focus) {
+      if (metaEl) metaEl.textContent = '未生成（旧版数据）';
+      if (bodyEl) bodyEl.innerHTML = '<div class="note">当前数据未含每日关注清单，等待下一次 CI 收盘构建。</div>';
+      return;
+    }
+    if (metaEl) {
+      metaEl.innerHTML = 'asof <b>' + esc(w.asof || asof) + '</b> · 规则 ' + esc(w.rules_version || '-') +
+        ' · 白名单 ' + (w.whitelist_n || 0) + ' 个 · 收盘后每日自动重算' +
+        (w.baseline_day ? ' · <b>首日基线</b>' : ' · 已积累 ' + (w.history_days || 1) + ' 日快照');
+    }
+    var tabs = [
+      ['focus', '✅ 分批关注 ' + (w.focus || []).length],
+      ['wait', '👀 跟踪观察 ' + (w.wait || []).length],
+      ['avoid', '⛔ 回避追高 ' + (w.avoid || []).length],
+      ['family', '📊 主题族温度 ' + (w.family_summary || []).length]
+    ];
+    if (tabsEl) {
+      tabsEl.innerHTML = tabs.map(function (t) {
+        return '<button type="button" class="' + (curWatchTab === t[0] ? 'on' : '') +
+          '" onclick="if(window.__conceptWatchTab)window.__conceptWatchTab(\'' + t[0] + '\')">' +
+          esc(t[1]) + '</button>';
+      }).join('');
+    }
+    var rows = curWatchTab === 'family' ? (w.family_summary || []) : (w[curWatchTab] || []);
+    if (curWatchTab === 'family') {
+      if (bodyEl) {
+        bodyEl.innerHTML = '<div class="fam-grid">' + rows.map(function (f) {
+          var cls = f.temperature === '偏冷可关注' ? 'green' : (f.temperature === '偏热宜等待' ? 'red' : 'blue');
+          return '<div class="fam-box"><div class="fh"><span>' + esc(f.family) + '</span>' +
+            '<span class="' + cls + '">' + esc(f.temperature || '-') + '</span></div>' +
+            '<div class="watch-meta" style="margin-top:6px"><span>均分 <b>' + fmt(f.avg_score) + '</b></span>' +
+            '<span>最低 <b>' + fmt(f.min_score) + '</b></span><span>偏冷 <b>' + (f.cold_n || 0) + '/' + (f.n || 0) + '</b></span>' +
+            '<span>入选 <b>' + (f.focus_n || 0) + '</b></span></div>' +
+            '<div class="fa">' + esc(f.anchor || '') + '</div></div>';
+        }).join('') + '</div>';
+      }
+    } else if (curWatchTab === 'avoid') {
+      if (bodyEl) {
+        bodyEl.innerHTML = rows.map(function (x) {
+          return '<div class="watch-item" onclick="if(window.__conceptShowDetail)window.__conceptShowDetail(\'' +
+            esc(x.code) + '\')">' +
+            '<div class="watch-head"><b>' + esc(x.name) + '</b><span class="fam">' + esc(x.family) + '</span>' +
+            '<span class="code">' + esc(x.code) + '</span></div>' +
+            '<div class="watch-meta"><span>OBOS <b>' + fmt(x.score) + '</b>（' + esc(x.state) + '）</span>' +
+            '<span>5日 ' + sgn(x.chg5, '%') + '</span><span>60日 ' + sgn(x.ret60, '%') + '</span></div>' +
+            '<div class="watch-why">' + esc(x.reason || '') + '</div>' +
+            '<div class="watch-foot">' + esc(x.action || '') + '</div></div>';
+        }).join('') || '<div class="note">今日无回避标的。</div>';
+      }
+    } else {
+      if (bodyEl) {
+        bodyEl.innerHTML = rows.map(function (x) {
+          var flags = (x.new_in ? '<span class="flag">NEW</span>' : '') +
+            (x.core_anchor ? '<span class="flag">核心卡点</span>' : '') +
+            (x.streak > 1 ? '<span class="flag">连续' + x.streak + '日</span>' : '');
+          return '<div class="watch-item" onclick="if(window.__conceptShowDetail)window.__conceptShowDetail(\'' +
+            esc(x.code) + '\')">' +
+            '<div class="watch-head"><b>' + esc(x.name) + '</b><span class="fam">' + esc(x.family) + '</span>' +
+            flags + '<span class="code">' + esc(x.code) + '</span></div>' +
+            '<div class="watch-meta"><span>OBOS <b>' + fmt(x.score) + '</b>（' + esc(x.state) + '）</span>' +
+            '<span>5日 ' + sgn(x.chg5, '%') + '</span><span>20日 ' + sgn(x.ret20, '%') + '</span>' +
+            '<span>60日 ' + sgn(x.ret60, '%') + '</span><span>250日 ' + sgn(x.ret250, '%') + '</span>' +
+            '<span>量能 ' + esc(x.vol_state || '-') + '</span></div>' +
+            '<div class="watch-why">' + esc(x.reason || '') + '</div>' +
+            '<div class="watch-foot"><b>操作口径</b>：' + esc(x.trigger || '') +
+            '　｜　<b>失效条件</b>：' + esc(x.invalidate || '') + '　｜　点击查看曲线与推演</div></div>';
+        }).join('') || '<div class="note">今日无满足全部硬门禁的标的，保持空仓等待。</div>';
+      }
+    }
+    if (warnEl) {
+      warnEl.innerHTML = '<b>边界声明</b>：' + esc(w.disclaimer || '') +
+        '<br/>' + esc(w.backtest_boundary || '') +
+        ' 规则明细见 <b>concept_watch.py</b>；白名单随政策与产业验证人工维护，清单每日随收盘数据自动更新。';
+    }
   }
 
   function renderGroupBar() {
@@ -480,7 +586,12 @@
   if (sbox) {
     sbox.oninput = function () { curQuery = sbox.value || ''; renderTable(); };
   }
+  if (typeof window !== 'undefined') {
+    window.__conceptWatchTab = function (t) { curWatchTab = t; renderWatch(); };
+    window.__conceptShowDetail = showDetail;
+  }
   renderMetrics();
+  renderWatch();
   renderGroupBar();
   renderTable();
 })();

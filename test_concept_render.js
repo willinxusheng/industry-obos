@@ -74,6 +74,16 @@ if (allConcepts.length) {
   check((els.groupBar.innerHTML.match(/<button/g) || []).length >= 10, '分组筛选缺失');
   check(els.listInfo.textContent.includes('692'), '列表计数未显示全量');
   check(els.heroSub.innerHTML.includes(data.asof) && els.heroSub.innerHTML.includes('94.8%'), 'hero 未显示 asof/覆盖度');
+  // 每日关注清单首屏渲染
+  const w = data.daily_watch;
+  check(!!w && Array.isArray(w.focus) && w.focus.length > 0, '缺 daily_watch.focus');
+  check(els.watchTabs && els.watchTabs.innerHTML.includes('分批关注'), '关注清单缺分档 Tab');
+  check(els.watchMeta && els.watchMeta.innerHTML.includes(w.asof), '关注清单未显示 asof');
+  check(els.watchBody && els.watchBody.innerHTML.includes(w.focus[0].name), '关注清单未渲染首选概念');
+  check(els.watchBody.innerHTML.includes('操作口径') && els.watchBody.innerHTML.includes('失效条件'),
+        '关注清单缺操作口径/失效条件');
+  check(els.watchWarn && els.watchWarn.innerHTML.includes('非收益预测') &&
+        els.watchWarn.innerHTML.includes('p=0.3593'), '关注清单缺边界与回测不显著披露');
   // 搜索过滤实跑
   if (els.searchBox && els.searchBox.oninput) {
     els.searchBox.value = '半导体';
@@ -136,6 +146,17 @@ check(!html.includes('__DATA__') && !html.includes('__APPJS__'), '模板占位�
   try {
     vm.runInContext(dataSrc, cSb);
     vm.runInContext(m[1], cSb);
+    // 关注清单分档切换实跑
+    check(!!(cSb.window && cSb.window.__conceptWatchTab), '关注清单 Tab 切换未挂载');
+    if (cSb.window && cSb.window.__conceptWatchTab) {
+      cSb.window.__conceptWatchTab('avoid');
+      check(cEls.watchBody.innerHTML.includes('追高赔率差'), '回避追高页渲染异常');
+      cSb.window.__conceptWatchTab('family');
+      check(cEls.watchBody.innerHTML.includes('主题族') || cEls.watchBody.innerHTML.includes('均分'),
+            '主题族温度页渲染异常');
+      cSb.window.__conceptWatchTab('focus');
+      check(cEls.watchBody.innerHTML.includes('分批观察'), '切回分批关注页异常');
+    }
     const trs = cDoc.querySelectorAll('#tbody tr');
     check(trs.length > 0, '预测图校验：表格无可点击行');
     const target = allConcepts.find(v => v.track === 'ext' && v.name === '半导体设备概念') || allConcepts[0];
